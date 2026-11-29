@@ -1,0 +1,207 @@
+# Build every shipping target of one TTS engine; on main, also sign and
+# notarize the macOS binary and publish all of them as a CalVer release,
+# vYYYY.MM.DD (UTC), then vYYYY.MM.DD.1, .2 ... for later pushes that day.
+#
+# Each engine repo calls this from its .github/workflows/build.yml and carries
+# this repo as the ttsbuild submodule next to its build_targets.ps1. The build
+# is the same scripts as a local one, from that submodule: build_targets.ps1
+# -NoMac here on Linux (Windows through xwin, Linux musl), build_macos.sh on a
+# macOS runner.
+#
+# Secrets, in each engine repo:
+#     MACOS_CERT_P12        the Developer ID Application identity as .p12, base64
+#     MACOS_CERT_PASSWORD   that .p12's password
+#     APPLE_NOTARY_KEY_P8   the App Store Connect API key that NOTARY_KEY_ID in
+#                           its build_macos.sh names, base64
+
+name: engine
+
+on:
+    workflow_call:
+        inputs:
+            dir:
+                description: Where build_targets.ps1 and build_macos.sh are, from the repo root
+                type: string
+                default: "."
+            check:
+                description: Run build_targets.ps1 -Check; only for an engine whose check needs nothing outside the repo
+                type: boolean
+                default: false
+            mac_check:
+                description: Let build_macos.sh hold its two slices to each other; same condition
+                type: boolean
+                default: false
+            pgo:
+                description: Build windows-amd64 from the committed profile with `sh pgo.sh use`
+                type: boolean
+                default: false
+
+env:
+    # Pushes to main, and runs started by hand on main, are signed, notarized and
+    # released; everything else builds the same binaries with the Mac one unsigned.
+    RELEASE: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && '1' || '0' }}
+    XWIN_VERSION: "0.10.0"
+
+jobs:
+    linux:
+        name: Linux and Windows targets
+        runs-on: ubuntu-24.04
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  submodules: true
+
+            - name: Rust stable
+              run: rustup update stable --no-self-update
+
+            - uses: actions/cache@v6
+              with:
+                  path: ~/.xwin
+                  key: xwin-${{ env.XWIN_VERSION }}-x86-x86_64
+
+            - name: MSVC CRT and Windows SDK (xwin)
+              run: |
+                  if [ ! -d "$HOME/.xwin/crt/lib/x86_64" ]; then
+                      v=$XWIN_VERSION
+                      curl -fsSL "https://github.com/Jake-Shadle/xwin/releases/download/$v/xwin-$v-x86_64-unknown-linux-musl.tar.gz" \
+                          | tar -xz -C "$RUNNER_TEMP"
+                      "$RUNNER_TEMP/xwin-$v-x86_64-unknown-linux-musl/xwin" --accept-license \
+                          --cache-dir "$RUNNER_TEMP/xwin-cache" --arch x86,x86_64 splat --output "$HOME/.xwin"
+                  fi
+
+            # Ubuntu's wine64 has no `wine` launcher of its own; that is the wine package.
+            - name: Wine and qemu-user, for the check
+              if: inputs.check
+              run: |
+                  sudo dpkg --add-architecture i386
+                  sudo apt-get update -qq
+                  sudo apt-get install -y -qq --no-install-recommends wine wine64 wine32:i386 qemu-user-static
+
+            - uses: actions/cache@v6
+              with:
+                  path: |
+                      ~/.cargo/registry/index
+                      ~/.cargo/registry/cache
+                      ~/.cargo/git/db
+                  key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+                  restore-keys: cargo-${{ runner.os }}-
+
+            - name: Profile-guided windows-amd64
+              if: inputs.pgo
+              working-directory: ${{ inputs.dir }}
+              run: sh pgo.sh use
+
+            - name: Build
+              working-directory: ${{ inputs.dir }}
+              run: pwsh -NoProfile -File build_targets.ps1 -NoMac ${{ inputs.check && '-Check' || '' }}
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: linux-windows
+                  path: ${{ inputs.dir }}/dist/
+                  if-no-files-found: error
+
+    macos:
+        name: macOS universal
+        runs-on: macos-15
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  submodules: true
+
+            - name: Rust stable
+              run: rustup update stable --no-self-update
+
+            - name: Rosetta, for the x86_64 slice
+              if: inputs.mac_check
+              run: sudo softwareupdate --install-rosetta --agree-to-license
+
+            # build_macos.sh signs from the default keychain and finds the notary
+            # key at NOTARY_KEY, ~/Desktop/AuthKey_<NOTARY_KEY_ID>.p8, so both go
+            # where it looks.
+            - name: Signing keychain and notary key
+              if: env.RELEASE == '1'
+              env:
+                  P12: ${{ secrets.MACOS_CERT_P12 }}
+                  P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+                  P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+              run: |
+                  if [ -z "$P12" ] || [ -z "$P12_PASSWORD" ] || [ -z "$P8" ]; then
+                      echo "::error::MACOS_CERT_P12, MACOS_CERT_PASSWORD and APPLE_NOTARY_KEY_P8 must all be set in this repo"
+                      exit 1
+                  fi
+                  kc="$RUNNER_TEMP/build.keychain-db"
+                  pw=$(openssl rand -hex 24)
+                  printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+                  curl -fsSLo "$RUNNER_TEMP/g2.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+                  security create-keychain -p "$pw" "$kc"
+                  security set-keychain-settings -lut 21600 "$kc"
+                  security unlock-keychain -p "$pw" "$kc"
+                  security import "$RUNNER_TEMP/g2.cer" -k "$kc"
+                  security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign
+                  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pw" "$kc" > /dev/null
+                  security list-keychains -d user | sed 's/^ *"//; s/"$//' | tr '\n' '\0' \
+                      | xargs -0 security list-keychains -d user -s "$kc"
+                  security default-keychain -d user -s "$kc"
+                  rm -f "$RUNNER_TEMP/cert.p12"
+                  id=$(sed -n 's/^NOTARY_KEY_ID=//p' "${{ inputs.dir }}/build_macos.sh")
+                  mkdir -p "$HOME/Desktop"
+                  printf '%s' "$P8" | base64 --decode > "$HOME/Desktop/AuthKey_$id.p8"
+
+            - name: Build
+              working-directory: ${{ inputs.dir }}
+              run: |
+                  set --
+                  [ "${{ inputs.mac_check }}" = true ] || set -- "$@" --no-check
+                  [ "$RELEASE" = 1 ] || set -- "$@" --no-sign
+                  sh build_macos.sh "$@"
+
+            - name: Drop the keychain and key
+              if: always() && env.RELEASE == '1'
+              run: |
+                  security delete-keychain "$RUNNER_TEMP/build.keychain-db" || true
+                  rm -f "$HOME"/Desktop/AuthKey_*.p8
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: macos
+                  path: ${{ inputs.dir }}/dist/*-macos-universal
+                  if-no-files-found: error
+
+    release:
+        name: CalVer release
+        needs: [linux, macos]
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        runs-on: ubuntu-24.04
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/download-artifact@v8
+              with:
+                  path: dist
+                  merge-multiple: true
+
+            # A tag that exists already, from an earlier push today or from a run
+            # racing this one, moves this release on to the next .N.
+            - name: Tag and publish
+              working-directory: dist
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+              run: |
+                  sha256sum -- * > SHA256SUMS
+                  base="v$(date -u +%Y.%m.%d)"
+                  exists() { gh api "repos/$GH_REPO/git/ref/tags/$1" > /dev/null 2>&1; }
+                  n=0
+                  tag=$base
+                  while :; do
+                      while exists "$tag"; do
+                          n=$((n + 1))
+                          tag="$base.$n"
+                      done
+                      if gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --generate-notes ./*; then
+                          break
+                      fi
+                      exists "$tag" || exit 1
+                  done
+                  echo "released $tag" >> "$GITHUB_STEP_SUMMARY"

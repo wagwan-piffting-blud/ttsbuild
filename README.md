@@ -1,0 +1,95 @@
+# ttsbuild
+
+The build, check and release steps shared by four TTS engine ports:
+
+| Engine | Repo | Binary |
+|---|---|---|
+| DECtalk 4.60 (NWS) | [dectalk-rs](https://github.com/wagwan-piffting-blud/dectalk-rs) | `dectalk` |
+| Loquendo Dave | [ENDEC_Dave](https://github.com/wagwan-piffting-blud/ENDEC_Dave), in `loqng/` | `loqdave` |
+| VoiceText / NeoSpeech Paul | [vtns-rs](https://github.com/wagwan-piffting-blud/vtns-rs) | `vtpaul` |
+| Cepstral | [cep6-rs](https://github.com/wagwan-piffting-blud/cep6-rs) | `cep6` |
+
+Each engine carries this repo as a submodule at `ttsbuild/`, next to its own
+`build_targets.ps1` and `build_macos.sh`. Those hold what is the engine's own
+(binary name, cargo selection, signing identity, notary key, check cases) and
+then load the shared steps from here.
+
+## Targets
+
+Every engine ships the same eight files:
+
+| Target | Rust triple | Built |
+|---|---|---|
+| `macos-universal` | `aarch64-apple-darwin` + `x86_64-apple-darwin` | on a Mac, signed and notarized |
+| `windows-amd64` | `x86_64-pc-windows-msvc` | on Linux, static CRT |
+| `windows-x86` | `i686-pc-windows-msvc` | on Linux, static CRT |
+| `linux-amd64` | `x86_64-unknown-linux-musl` | static |
+| `linux-x86` | `i686-unknown-linux-musl` | static, SSE2 |
+| `linux-arm64` | `aarch64-unknown-linux-musl` | static |
+| `linux-armv7` | `armv7-unknown-linux-musleabihf` | static |
+| `linux-armv6` | `arm-unknown-linux-musleabihf` | static |
+
+Rust's bundled `rust-lld` links all of the Linux and Windows ones; the Windows
+ones link against the MSVC CRT and Windows SDK libraries that
+[xwin](https://github.com/Jake-Shadle/xwin) downloads.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `build_targets.common.ps1` | Builds the Linux and Windows targets, has the Mac build its one, collects all eight in `dist/`, and with `-Check` holds every binary's output to `windows-amd64`'s, byte for byte |
+| `build_macos.common.sh` | Runs on the Mac: builds both slices, lipos them, signs, checks, notarizes |
+| `build_mac_all.ps1` | Builds every engine's Mac binary in one ssh session, so the keychain is unlocked once |
+| `.github/workflows/engine.yml` | The reusable CI workflow each engine's `build.yml` calls |
+
+## Local builds (Debian)
+
+Once:
+
+```sh
+sudo apt install powershell wine qemu-user-static
+cargo install xwin --locked
+xwin --accept-license --arch x86,x86_64 splat --output ~/.xwin
+```
+
+Then, from an engine checkout:
+
+```sh
+pwsh -File build_targets.ps1 -NoMac -Check    # Linux + Windows, checked
+pwsh -File build_targets.ps1 -Check           # all eight; the Mac over ssh
+```
+
+`-Check` runs Windows binaries under Wine in a prefix of their own
+(`~/.cache/ttsbuild/wine`), ARM ones under qemu-user, and both Mac slices on
+the Mac. The Mac builds from the checkout itself, which it mounts over NFS at
+`/Users/wags/mnt/wags-desktop-documents` (`/etc/exports` here,
+`~/Library/LaunchAgents/com.wags.nfs-mounts.plist` there).
+
+## CI
+
+`engine.yml` builds all eight targets on every push and pull request with the
+same scripts as above: `build_targets.ps1 -NoMac` on Ubuntu, `build_macos.sh`
+on a macOS runner. Every push to `main` is also signed, notarized and released
+as `vYYYY.MM.DD` (UTC), with `.1`, `.2` and so on for later pushes the same
+day, and a `SHA256SUMS`.
+
+Each engine repo needs three secrets:
+
+| Secret | Value |
+|---|---|
+| `MACOS_CERT_P12` | the Developer ID Application identity exported as `.p12`, base64 |
+| `MACOS_CERT_PASSWORD` | that `.p12`'s password |
+| `APPLE_NOTARY_KEY_P8` | the App Store Connect API key that `NOTARY_KEY_ID` in its `build_macos.sh` names, base64 |
+
+The workflow is called at `@main` while the scripts are pinned by each
+engine's submodule commit, so a change to how a script is invoked has to keep
+working with the pinned scripts until every engine's submodule is bumped.
+
+## Changing the shared steps
+
+Edit and push here, then in each engine:
+
+```sh
+git submodule update --remote ttsbuild     # loqng/ttsbuild in ENDEC_Dave
+git commit -am "Bump ttsbuild"
+```
