@@ -1,6 +1,7 @@
 # The build steps every TTS engine shares. Each repo's build_targets.ps1
 # sets $Root and its per-app values ($Bin, $CrateDir, $Select, $MacPath,
-# $Flags, Invoke-AppPre, Get-AppArtifact and the $Check* cases), then
+# $Flags, Invoke-AppPre, Get-AppArtifact, optionally Get-AppPrebuilt, and the
+# $Check* cases), then
 # dot-sources this, so it runs in that script's scope. $PSScriptRoot here is
 # this folder, never the repo's; everything repo-relative goes through $Root.
 #
@@ -157,6 +158,15 @@ function Get-BinArch([string]$path) {
         return "Mach-O/single"
     }
     return "unknown"
+}
+
+# A repo's Get-AppPrebuilt, when it has one, may return a binary made outside
+# this script (loqng's profile-guided windows-amd64); that target is then not
+# built here at all.
+function Get-Prebuilt($x) {
+    if (Get-Command Get-AppPrebuilt -CommandType Function -ErrorAction SilentlyContinue) {
+        return Get-AppPrebuilt $x
+    }
 }
 
 function Get-Shipped($b) {
@@ -406,6 +416,9 @@ foreach ($x in $targets) {
         $p = Join-Path $Dist $x.out
     } elseif ($x.os -eq "macos") {
         $p = Build-Mac $x
+    } elseif ($pre = Get-Prebuilt $x) {
+        Write-Host "  using $pre, built already" -ForegroundColor DarkGray
+        $p = $pre
     } else {
         if ($x.lib -and -not (Test-Path (Join-Path $XwinDir "crt/lib/$($x.lib)"))) {
             throw "$($x.n) links against the MSVC CRT and Windows SDK in $XwinDir, which has no $($x.lib) libraries; run: xwin --accept-license --arch x86,x86_64 splat --output $XwinDir"

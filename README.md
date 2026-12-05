@@ -89,6 +89,20 @@ driven by the GUI's own `gui/build_targets.ps1` and `gui/build_macos.sh`:
 Ceps builds only its voiceless flavor here: the full one bundles the voices,
 which are not in its repo.
 
+Two inputs are for an engine that is slow to compile; only loqng sets them.
+Every one of its targets compiles `crates/loqng-eng` (19.5 MB of translated
+Rust, ~95 s alone) and `crates/loqng-gen` (6.5 MB), so its one CLI job took
+~22 min:
+
+| Input | Effect |
+|---|---|
+| `parallel` | each Linux and Windows target builds in a job of its own; a `check` job then runs `-NoBuild -Check` over all of their binaries |
+| `sccache` | rustc's output is cached by content in the Actions cache, so a push that leaves the engine alone does not compile it again (CLI jobs and the Windows and macOS GUI jobs) |
+
+A repo's `build_targets.ps1` may define `Get-AppPrebuilt`, which returns a
+binary built outside the script for a target, and that target is then not
+built. loqng returns its profile-guided `windows-amd64` from `pgo.sh`.
+
 Each engine repo needs three secrets:
 
 | Secret | Value |

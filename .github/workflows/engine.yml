@@ -37,6 +37,14 @@ on:
                 description: Build windows-amd64 from the committed profile with `sh pgo.sh use`
                 type: boolean
                 default: false
+            parallel:
+                description: Build each Linux and Windows target in a job of its own, then check them together in another
+                type: boolean
+                default: false
+            sccache:
+                description: Cache rustc's output across runs (sccache, in the Actions cache), for an engine slow to compile
+                type: boolean
+                default: false
             gui_dir:
                 description: The GUI's folder (build_targets.ps1, build_macos.sh, linux/Dockerfile) from the workspace; empty for none
                 type: string
@@ -60,11 +68,17 @@ env:
     RELEASE: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && '1' || '0' }}
     XWIN_VERSION: "0.10.0"
     PWSH_VERSION: "7.7.0"
+    SCCACHE_VERSION: "v0.20.1"
 
 jobs:
-    linux:
-        name: Linux and Windows targets
+    cli:
+        name: ${{ matrix.target && format('CLI {0}', matrix.target) || 'Linux and Windows targets' }}
         runs-on: ubuntu-24.04
+        strategy:
+            fail-fast: false
+            matrix:
+                # With `parallel`, one job per target; otherwise one job for all.
+                target: ${{ fromJSON(inputs.parallel && '["windows-amd64","windows-x86","linux-amd64","linux-x86","linux-arm64","linux-armv7","linux-armv6"]' || '[""]') }}
         steps:
             - uses: actions/checkout@v7
               with:
@@ -73,12 +87,26 @@ jobs:
             - name: Rust stable
               run: rustup update stable --no-self-update
 
+            - name: sccache
+              if: inputs.sccache
+              uses: mozilla-actions/sccache-action@v0.0.11
+              with:
+                  version: ${{ env.SCCACHE_VERSION }}
+
+            - name: Use sccache
+              if: inputs.sccache
+              run: |
+                  echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+                  echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+
             - uses: actions/cache@v6
+              if: matrix.target == '' || startsWith(matrix.target, 'windows-')
               with:
                   path: ~/.xwin
                   key: xwin-${{ env.XWIN_VERSION }}-x86-x86_64
 
             - name: MSVC CRT and Windows SDK (xwin)
+              if: matrix.target == '' || startsWith(matrix.target, 'windows-')
               run: |
                   if [ ! -d "$HOME/.xwin/crt/lib/x86_64" ]; then
                       v=$XWIN_VERSION
@@ -90,7 +118,7 @@ jobs:
 
             # Ubuntu's wine64 has no `wine` launcher of its own; that is the wine package.
             - name: Wine and qemu-user, for the check
-              if: inputs.check
+              if: inputs.check && matrix.target == ''
               run: |
                   sudo dpkg --add-architecture i386
                   sudo apt-get update -qq
@@ -106,19 +134,54 @@ jobs:
                   restore-keys: cargo-${{ runner.os }}-
 
             - name: Profile-guided windows-amd64
-              if: inputs.pgo
+              if: inputs.pgo && (matrix.target == '' || matrix.target == 'windows-amd64')
               working-directory: ${{ inputs.dir }}
               run: sh pgo.sh use
 
             - name: Build
               working-directory: ${{ inputs.dir }}
-              run: pwsh -NoProfile -File build_targets.ps1 -NoMac ${{ inputs.check && '-Check' || '' }}
+              run: >-
+                  pwsh -NoProfile -File build_targets.ps1 -NoMac
+                  ${{ matrix.target && format('-Only {0}', matrix.target) || '' }}
+                  ${{ (inputs.check && matrix.target == '') && '-Check' || '' }}
 
             - uses: actions/upload-artifact@v7
               with:
-                  name: linux-windows
+                  name: cli-${{ matrix.target || 'all' }}
                   path: ${{ inputs.dir }}/dist/
                   if-no-files-found: error
+
+            - name: sccache stats
+              if: always() && inputs.sccache
+              run: sccache --show-stats
+
+    # With `parallel`, the check the single job would have run, over every
+    # target's binary at once.
+    check:
+        name: CLI check, every binary against windows-amd64
+        needs: cli
+        if: inputs.parallel && inputs.check
+        runs-on: ubuntu-24.04
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  submodules: true
+
+            - name: Wine and qemu-user
+              run: |
+                  sudo dpkg --add-architecture i386
+                  sudo apt-get update -qq
+                  sudo apt-get install -y -qq --no-install-recommends wine wine64 wine32:i386 qemu-user-static
+
+            - uses: actions/download-artifact@v8
+              with:
+                  pattern: cli-*
+                  path: ${{ inputs.dir }}/dist
+                  merge-multiple: true
+
+            - name: Check
+              working-directory: ${{ inputs.dir }}
+              run: pwsh -NoProfile -File build_targets.ps1 -NoMac -NoBuild -Check
 
     macos:
         name: macOS universal
@@ -130,6 +193,18 @@ jobs:
 
             - name: Rust stable
               run: rustup update stable --no-self-update
+
+            - name: sccache
+              if: inputs.sccache
+              uses: mozilla-actions/sccache-action@v0.0.11
+              with:
+                  version: ${{ env.SCCACHE_VERSION }}
+
+            - name: Use sccache
+              if: inputs.sccache
+              run: |
+                  echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+                  echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
 
             - name: Rosetta, for the x86_64 slice
               if: inputs.mac_check
@@ -164,6 +239,10 @@ jobs:
                   path: ${{ inputs.dir }}/dist/*-macos-universal
                   if-no-files-found: error
 
+            - name: sccache stats
+              if: always() && inputs.sccache
+              run: sccache --show-stats
+
     gui-windows:
         name: GUI, Windows x64
         if: inputs.gui_dir != ''
@@ -186,6 +265,19 @@ jobs:
                       cargo install tauri-cli --version "^2" --locked
                   }
 
+            - name: sccache
+              if: inputs.sccache
+              uses: mozilla-actions/sccache-action@v0.0.11
+              with:
+                  version: ${{ env.SCCACHE_VERSION }}
+
+            - name: Use sccache
+              if: inputs.sccache
+              shell: bash
+              run: |
+                  echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+                  echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+
             - name: Build
               shell: pwsh
               working-directory: ${{ inputs.gui_dir }}
@@ -196,6 +288,10 @@ jobs:
                   name: gui-windows
                   path: ${{ runner.temp }}/gui/
                   if-no-files-found: error
+
+            - name: sccache stats
+              if: always() && inputs.sccache
+              run: sccache --show-stats
 
     gui-linux:
         name: GUI, Linux ${{ matrix.arch }}
@@ -269,6 +365,18 @@ jobs:
                   path: ~/.cargo/bin/cargo-tauri
                   key: tauri-cli-2-${{ runner.os }}-${{ hashFiles(format('{0}/Cargo.lock', inputs.gui_dir)) }}
 
+            - name: sccache
+              if: inputs.sccache
+              uses: mozilla-actions/sccache-action@v0.0.11
+              with:
+                  version: ${{ env.SCCACHE_VERSION }}
+
+            - name: Use sccache
+              if: inputs.sccache
+              run: |
+                  echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+                  echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+
             - name: Build
               working-directory: ${{ inputs.gui_dir }}
               run: |
@@ -287,10 +395,14 @@ jobs:
                   path: ${{ inputs.gui_dir }}/dist/*_universal.dmg
                   if-no-files-found: error
 
+            - name: sccache stats
+              if: always() && inputs.sccache
+              run: sccache --show-stats
+
     release:
         name: CalVer release
-        needs: [linux, macos, gui-windows, gui-linux, gui-macos]
-        # The GUI jobs are skipped for an engine without one; that must not skip this.
+        needs: [cli, check, macos, gui-windows, gui-linux, gui-macos]
+        # Jobs an engine does not use are skipped; that must not skip this.
         if: ${{ !cancelled() && !failure() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
         runs-on: ubuntu-24.04
         permissions:
