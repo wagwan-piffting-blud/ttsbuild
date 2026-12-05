@@ -41,6 +41,7 @@ ones link against the MSVC CRT and Windows SDK libraries that
 | `build_macos.common.sh` | Runs on the Mac: builds both slices, lipos them, signs, checks, notarizes |
 | `build_mac_all.ps1` | Builds every engine's Mac binary in one ssh session, so the keychain is unlocked once |
 | `.github/workflows/engine.yml` | The reusable CI workflow each engine's `build.yml` calls |
+| `.github/actions/macos-signing` | The CI step that puts the Developer ID identity and notary key where a `build_macos.sh` (CLI or GUI) looks |
 
 ## Local builds (Debian)
 
@@ -72,6 +73,21 @@ same scripts as above: `build_targets.ps1 -NoMac` on Ubuntu, `build_macos.sh`
 on a macOS runner. Every push to `main` is also signed, notarized and released
 as `vYYYY.MM.DD` (UTC), with `.1`, `.2` and so on for later pushes the same
 day, and a `SHA256SUMS`.
+
+An engine with a GUI (LoqDave, VTNS, Ceps; all Tauri 2) passes `gui_dir`, and
+its installers join the same release. Tauri links each platform's own
+webview, so nothing there cross-builds; each target gets a runner of its own,
+driven by the GUI's own `gui/build_targets.ps1` and `gui/build_macos.sh`:
+
+| GUI target | Runner | Files |
+|---|---|---|
+| `windows-amd64` | `windows-2025` | NSIS `*_x64-setup.exe`, WiX `*_x64_en-US.msi` |
+| `linux-amd64` | `ubuntu-24.04`, `gui/linux/Dockerfile` (Ubuntu 22.04, glibc 2.35) | `*_amd64.deb`, `*_amd64.AppImage` |
+| `linux-arm64` | `ubuntu-24.04-arm`, the same Dockerfile | `*_arm64.deb`, `*_aarch64.AppImage` |
+| `macos-universal` | `macos-15` | `*_universal.dmg`, signed and notarized on `main`, ad-hoc signed otherwise |
+
+Ceps builds only its voiceless flavor here: the full one bundles the voices,
+which are not in its repo.
 
 Each engine repo needs three secrets:
 

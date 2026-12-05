@@ -1,0 +1,62 @@
+# The Developer ID identity in an unlocked default keychain, and the notary
+# key where a build_macos.sh looks for it: ~/Desktop/AuthKey_<NOTARY_KEY_ID>.p8,
+# with the key id read from that script. Both the CLI's build_macos.sh
+# (NOTARY_KEY_ID=X) and a GUI's (NOTARY_KEY_ID="${NOTARY_KEY_ID:-X}") are read.
+
+name: macOS signing
+description: Developer ID identity and notary key for a build_macos.sh
+
+inputs:
+    p12:
+        description: The Developer ID Application identity as .p12, base64
+        required: true
+    p12_password:
+        description: That .p12's password
+        required: true
+    p8:
+        description: The App Store Connect API key, base64
+        required: true
+    script:
+        description: The build_macos.sh whose NOTARY_KEY_ID names the key
+        required: true
+
+runs:
+    using: composite
+    steps:
+        - shell: bash
+          env:
+              P12: ${{ inputs.p12 }}
+              P12_PASSWORD: ${{ inputs.p12_password }}
+              P8: ${{ inputs.p8 }}
+              SCRIPT: ${{ inputs.script }}
+          run: |
+              if [ -z "$P12" ] || [ -z "$P12_PASSWORD" ] || [ -z "$P8" ]; then
+                  echo "::error::MACOS_CERT_P12, MACOS_CERT_PASSWORD and APPLE_NOTARY_KEY_P8 must all be set in this repo"
+                  exit 1
+              fi
+              id=$(sed -n -e 's/^NOTARY_KEY_ID=\([A-Z0-9]*\)$/\1/p' \
+                          -e 's/^NOTARY_KEY_ID="\${NOTARY_KEY_ID:-\([A-Z0-9]*\)}"$/\1/p' "$SCRIPT")
+              if [ -z "$id" ]; then
+                  echo "::error::no NOTARY_KEY_ID in $SCRIPT"
+                  exit 1
+              fi
+
+              kc="$RUNNER_TEMP/build.keychain-db"
+              if [ ! -f "$kc" ]; then
+                  pw=$(openssl rand -hex 24)
+                  printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+                  curl -fsSLo "$RUNNER_TEMP/g2.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+                  security create-keychain -p "$pw" "$kc"
+                  security set-keychain-settings -lut 21600 "$kc"
+                  security unlock-keychain -p "$pw" "$kc"
+                  security import "$RUNNER_TEMP/g2.cer" -k "$kc"
+                  security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign
+                  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pw" "$kc" > /dev/null
+                  security list-keychains -d user | sed 's/^ *"//; s/"$//' | tr '\n' '\0' \
+                      | xargs -0 security list-keychains -d user -s "$kc"
+                  security default-keychain -d user -s "$kc"
+                  rm -f "$RUNNER_TEMP/cert.p12"
+              fi
+
+              mkdir -p "$HOME/Desktop"
+              printf '%s' "$P8" | base64 --decode > "$HOME/Desktop/AuthKey_$id.p8"

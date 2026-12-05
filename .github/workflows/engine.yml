@@ -1,12 +1,14 @@
-# Build every shipping target of one TTS engine; on main, also sign and
-# notarize the macOS binary and publish all of them as a CalVer release,
-# vYYYY.MM.DD (UTC), then vYYYY.MM.DD.1, .2 ... for later pushes that day.
+# Build every shipping target of one TTS engine, and of its GUI when it has
+# one; on main, also sign and notarize both macOS builds and publish all of it
+# as a CalVer release, vYYYY.MM.DD (UTC), then vYYYY.MM.DD.1, .2 ... for later
+# pushes that day.
 #
 # Each engine repo calls this from its .github/workflows/build.yml and carries
 # this repo as the ttsbuild submodule next to its build_targets.ps1. The build
-# is the same scripts as a local one, from that submodule: build_targets.ps1
-# -NoMac here on Linux (Windows through xwin, Linux musl), build_macos.sh on a
-# macOS runner.
+# is the same scripts as a local one: build_targets.ps1 -NoMac here on Linux
+# (Windows through xwin, Linux musl), build_macos.sh on a macOS runner, and for
+# a GUI its own gui/build_targets.ps1 one target per runner (Tauri links each
+# platform's webview, so nothing there cross-builds) and gui/build_macos.sh.
 #
 # Secrets, in each engine repo:
 #     MACOS_CERT_P12        the Developer ID Application identity as .p12, base64
@@ -35,12 +37,29 @@ on:
                 description: Build windows-amd64 from the committed profile with `sh pgo.sh use`
                 type: boolean
                 default: false
+            gui_dir:
+                description: The GUI's folder (build_targets.ps1, build_macos.sh, linux/Dockerfile) from the workspace; empty for none
+                type: string
+                default: ""
+            gui_checkout:
+                description: Where the GUI jobs check the repo out, from the workspace, for a Dockerfile whose context names that folder
+                type: string
+                default: "."
+            gui_args:
+                description: More arguments for the GUI's build_targets.ps1
+                type: string
+                default: ""
+            gui_mac_env:
+                description: More VAR=value settings for the GUI's build_macos.sh
+                type: string
+                default: ""
 
 env:
     # Pushes to main, and runs started by hand on main, are signed, notarized and
-    # released; everything else builds the same binaries with the Mac one unsigned.
+    # released; everything else builds the same with the Mac ones unsigned.
     RELEASE: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && '1' || '0' }}
     XWIN_VERSION: "0.10.0"
+    PWSH_VERSION: "7.7.0"
 
 jobs:
     linux:
@@ -116,37 +135,14 @@ jobs:
               if: inputs.mac_check
               run: sudo softwareupdate --install-rosetta --agree-to-license
 
-            # build_macos.sh signs from the default keychain and finds the notary
-            # key at NOTARY_KEY, ~/Desktop/AuthKey_<NOTARY_KEY_ID>.p8, so both go
-            # where it looks.
             - name: Signing keychain and notary key
               if: env.RELEASE == '1'
-              env:
-                  P12: ${{ secrets.MACOS_CERT_P12 }}
-                  P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-                  P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
-              run: |
-                  if [ -z "$P12" ] || [ -z "$P12_PASSWORD" ] || [ -z "$P8" ]; then
-                      echo "::error::MACOS_CERT_P12, MACOS_CERT_PASSWORD and APPLE_NOTARY_KEY_P8 must all be set in this repo"
-                      exit 1
-                  fi
-                  kc="$RUNNER_TEMP/build.keychain-db"
-                  pw=$(openssl rand -hex 24)
-                  printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-                  curl -fsSLo "$RUNNER_TEMP/g2.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
-                  security create-keychain -p "$pw" "$kc"
-                  security set-keychain-settings -lut 21600 "$kc"
-                  security unlock-keychain -p "$pw" "$kc"
-                  security import "$RUNNER_TEMP/g2.cer" -k "$kc"
-                  security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign
-                  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pw" "$kc" > /dev/null
-                  security list-keychains -d user | sed 's/^ *"//; s/"$//' | tr '\n' '\0' \
-                      | xargs -0 security list-keychains -d user -s "$kc"
-                  security default-keychain -d user -s "$kc"
-                  rm -f "$RUNNER_TEMP/cert.p12"
-                  id=$(sed -n 's/^NOTARY_KEY_ID=//p' "${{ inputs.dir }}/build_macos.sh")
-                  mkdir -p "$HOME/Desktop"
-                  printf '%s' "$P8" | base64 --decode > "$HOME/Desktop/AuthKey_$id.p8"
+              uses: wagwan-piffting-blud/ttsbuild/.github/actions/macos-signing@main
+              with:
+                  p12: ${{ secrets.MACOS_CERT_P12 }}
+                  p12_password: ${{ secrets.MACOS_CERT_PASSWORD }}
+                  p8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+                  script: ${{ inputs.dir }}/build_macos.sh
 
             - name: Build
               working-directory: ${{ inputs.dir }}
@@ -168,10 +164,134 @@ jobs:
                   path: ${{ inputs.dir }}/dist/*-macos-universal
                   if-no-files-found: error
 
+    gui-windows:
+        name: GUI, Windows x64
+        if: inputs.gui_dir != ''
+        runs-on: windows-2025
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  submodules: true
+                  path: ${{ inputs.gui_checkout }}
+
+            - uses: actions/cache@v6
+              with:
+                  path: ~/.cargo/bin/cargo-tauri.exe
+                  key: tauri-cli-2-${{ runner.os }}-${{ hashFiles(format('{0}/Cargo.lock', inputs.gui_dir)) }}
+
+            - name: tauri-cli
+              shell: pwsh
+              run: |
+                  if (-not (Get-Command cargo-tauri -ErrorAction SilentlyContinue)) {
+                      cargo install tauri-cli --version "^2" --locked
+                  }
+
+            - name: Build
+              shell: pwsh
+              working-directory: ${{ inputs.gui_dir }}
+              run: ./build_targets.ps1 -Only windows-amd64 -Dist "$env:RUNNER_TEMP/gui" ${{ inputs.gui_args }}
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: gui-windows
+                  path: ${{ runner.temp }}/gui/
+                  if-no-files-found: error
+
+    gui-linux:
+        name: GUI, Linux ${{ matrix.arch }}
+        if: inputs.gui_dir != ''
+        strategy:
+            matrix:
+                include:
+                    - arch: amd64
+                      runner: ubuntu-24.04
+                    - arch: arm64
+                      runner: ubuntu-24.04-arm
+        runs-on: ${{ matrix.runner }}
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  submodules: true
+                  path: ${{ inputs.gui_checkout }}
+
+            # The arm64 image is a partner image without PowerShell; without
+            # libicu either, it runs on invariant globalization.
+            - name: PowerShell
+              run: |
+                  if ! command -v pwsh > /dev/null; then
+                      a=$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64)
+                      sudo mkdir -p /opt/pwsh
+                      curl -fsSL "https://github.com/PowerShell/PowerShell/releases/download/v$PWSH_VERSION/powershell-$PWSH_VERSION-linux-$a.tar.gz" \
+                          | sudo tar -xz -C /opt/pwsh
+                      sudo chmod +x /opt/pwsh/pwsh
+                      echo /opt/pwsh >> "$GITHUB_PATH"
+                      echo DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 >> "$GITHUB_ENV"
+                  fi
+
+            - name: Build
+              shell: pwsh
+              working-directory: ${{ inputs.gui_dir }}
+              run: ./build_targets.ps1 -Only linux-${{ matrix.arch }} -Arm64Host "" -Dist "$env:RUNNER_TEMP/gui" ${{ inputs.gui_args }}
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: gui-linux-${{ matrix.arch }}
+                  path: ${{ runner.temp }}/gui/
+                  if-no-files-found: error
+
+    gui-macos:
+        name: GUI, macOS universal
+        if: inputs.gui_dir != ''
+        runs-on: macos-15
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  submodules: true
+                  path: ${{ inputs.gui_checkout }}
+
+            - name: Rust stable
+              run: rustup update stable --no-self-update
+
+            - name: Rosetta, for the x86_64 slice
+              run: sudo softwareupdate --install-rosetta --agree-to-license
+
+            - name: Signing keychain and notary key
+              if: env.RELEASE == '1'
+              uses: wagwan-piffting-blud/ttsbuild/.github/actions/macos-signing@main
+              with:
+                  p12: ${{ secrets.MACOS_CERT_P12 }}
+                  p12_password: ${{ secrets.MACOS_CERT_PASSWORD }}
+                  p8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+                  script: ${{ inputs.gui_dir }}/build_macos.sh
+
+            - uses: actions/cache@v6
+              with:
+                  path: ~/.cargo/bin/cargo-tauri
+                  key: tauri-cli-2-${{ runner.os }}-${{ hashFiles(format('{0}/Cargo.lock', inputs.gui_dir)) }}
+
+            - name: Build
+              working-directory: ${{ inputs.gui_dir }}
+              run: |
+                  [ "$RELEASE" = 1 ] || export NO_SIGN=1
+                  env ${{ inputs.gui_mac_env }} bash build_macos.sh
+
+            - name: Drop the keychain and key
+              if: always() && env.RELEASE == '1'
+              run: |
+                  security delete-keychain "$RUNNER_TEMP/build.keychain-db" || true
+                  rm -f "$HOME"/Desktop/AuthKey_*.p8
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: gui-macos
+                  path: ${{ inputs.gui_dir }}/dist/*_universal.dmg
+                  if-no-files-found: error
+
     release:
         name: CalVer release
-        needs: [linux, macos]
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        needs: [linux, macos, gui-windows, gui-linux, gui-macos]
+        # The GUI jobs are skipped for an engine without one; that must not skip this.
+        if: ${{ !cancelled() && !failure() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
         runs-on: ubuntu-24.04
         permissions:
             contents: write
