@@ -89,10 +89,24 @@ driven by the GUI's own `gui/build_targets.ps1` and `gui/build_macos.sh`:
 Ceps builds only its voiceless flavor here: the full one bundles the voices,
 which are not in its repo.
 
+`cargo-tauri` is Tauri's own prebuilt binary at `TAURI_CLI_VERSION`
+(`engine.yml`'s `env`), downloaded in seconds; `cargo install tauri-cli` took
+~10 minutes of each GUI job whenever its cache missed. The Linux GUI builds in
+the GUI's own `linux/Dockerfile`, which needs to fetch the same binary itself
+(loqng's does, at `ARG TAURI_CLI_VERSION`); one that still runs
+`cargo install` works, just slowly.
+
+The Linux GUI's Dockerfile has to compile in two BuildKit cache mounts,
+`--mount=type=cache,target=/target` and `target=/root/.cargo/registry`, which
+the job carries between runs in the Actions cache
+(`reproducible-containers/buildkit-cache-dance`), so a push recompiles what
+changed rather than all of Tauri. A new entry is saved when `Cargo.lock`, the
+Dockerfile or the ISO week changes.
+
 Two inputs are for an engine that is slow to compile; only loqng sets them.
-Every one of its targets compiles `crates/loqng-eng` (19.5 MB of translated
-Rust, ~95 s alone) and `crates/loqng-gen` (6.5 MB), so its one CLI job took
-~22 min:
+Every one of its targets compiled `crates/loqng-eng` (19.5 MB of translated
+Rust, ~95 s alone, since split so that it takes ~7 s) and `crates/loqng-gen`
+(6.5 MB, since dropped from its builds), so its one CLI job took ~22 min:
 
 | Input | Effect |
 |---|---|

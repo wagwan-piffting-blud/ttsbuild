@@ -1,2 +1,2 @@
-# The Windows-era originals, kept beside their Linux ports.
 *.windows.bak
+.xwin-cache

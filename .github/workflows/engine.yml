@@ -69,6 +69,10 @@ env:
     XWIN_VERSION: "0.10.0"
     PWSH_VERSION: "7.7.0"
     SCCACHE_VERSION: "v0.20.1"
+    # Tauri's prebuilt cargo-tauri, downloaded in seconds; `cargo install`
+    # compiled it for ~10 minutes whenever the cache missed. A GUI's
+    # linux/Dockerfile pins its own copy of this.
+    TAURI_CLI_VERSION: "2.13.0"
 
 jobs:
     cli:
@@ -253,17 +257,17 @@ jobs:
                   submodules: true
                   path: ${{ inputs.gui_checkout }}
 
-            - uses: actions/cache@v6
-              with:
-                  path: ~/.cargo/bin/cargo-tauri.exe
-                  key: tauri-cli-2-${{ runner.os }}-${{ hashFiles(format('{0}/Cargo.lock', inputs.gui_dir)) }}
-
             - name: tauri-cli
               shell: pwsh
               run: |
-                  if (-not (Get-Command cargo-tauri -ErrorAction SilentlyContinue)) {
-                      cargo install tauri-cli --version "^2" --locked
-                  }
+                  $zip = Join-Path $env:RUNNER_TEMP cargo-tauri.zip
+                  $out = Join-Path $env:RUNNER_TEMP cargo-tauri
+                  Invoke-WebRequest -OutFile $zip `
+                      "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v$env:TAURI_CLI_VERSION/cargo-tauri-x86_64-pc-windows-msvc.zip"
+                  Expand-Archive $zip -DestinationPath $out -Force
+                  $bin = Join-Path ($env:CARGO_HOME ?? (Join-Path $HOME .cargo)) bin
+                  Copy-Item (Join-Path $out cargo-tauri.exe) $bin -Force
+                  cargo tauri --version
 
             - name: sccache
               if: inputs.sccache
@@ -324,6 +328,39 @@ jobs:
                       echo DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 >> "$GITHUB_ENV"
                   fi
 
+            # A GUI's linux/Dockerfile compiles in two BuildKit cache mounts,
+            # /target and the cargo registry, which die with the runner, so every
+            # run compiled all of Tauri again (~5 min). These carry both between
+            # runs in the Actions cache: restored and injected before the build,
+            # extracted after it and saved when the key is new. The key moves
+            # with the lockfile, the Dockerfile and the week, the last because a
+            # new stable rustc recompiles everything anyway.
+            - name: Cache key
+              id: gui-key
+              run: |
+                  echo "key=gui-linux-${{ matrix.arch }}-${{ hashFiles(format('{0}/Cargo.lock', inputs.gui_dir), format('{0}/linux/Dockerfile', inputs.gui_dir)) }}" >> "$GITHUB_OUTPUT"
+                  echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+            - uses: actions/cache@v6
+              id: gui-cache
+              with:
+                  path: ${{ runner.temp }}/gui-cache
+                  key: ${{ steps.gui-key.outputs.key }}-${{ steps.gui-key.outputs.week }}
+                  restore-keys: |
+                      ${{ steps.gui-key.outputs.key }}-
+                      gui-linux-${{ matrix.arch }}-
+
+            - name: BuildKit cache mounts
+              uses: reproducible-containers/buildkit-cache-dance@v3.4.0
+              with:
+                  cache-map: |
+                      {
+                          "${{ runner.temp }}/gui-cache/target": "/target",
+                          "${{ runner.temp }}/gui-cache/registry": "/root/.cargo/registry"
+                      }
+                  scratch-dir: ${{ runner.temp }}/cache-dance
+                  skip-extraction: ${{ steps.gui-cache.outputs.cache-hit }}
+
             - name: Build
               shell: pwsh
               working-directory: ${{ inputs.gui_dir }}
@@ -360,10 +397,13 @@ jobs:
                   p8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
                   script: ${{ inputs.gui_dir }}/build_macos.sh
 
-            - uses: actions/cache@v6
-              with:
-                  path: ~/.cargo/bin/cargo-tauri
-                  key: tauri-cli-2-${{ runner.os }}-${{ hashFiles(format('{0}/Cargo.lock', inputs.gui_dir)) }}
+            - name: tauri-cli
+              run: |
+                  a=$(uname -m | sed 's/^arm64$/aarch64/')
+                  curl -fsSL -o "$RUNNER_TEMP/cargo-tauri.zip" \
+                      "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v$TAURI_CLI_VERSION/cargo-tauri-$a-apple-darwin.zip"
+                  unzip -o -q "$RUNNER_TEMP/cargo-tauri.zip" cargo-tauri -d "${CARGO_HOME:-$HOME/.cargo}/bin"
+                  cargo tauri --version
 
             - name: sccache
               if: inputs.sccache
