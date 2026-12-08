@@ -334,12 +334,13 @@ jobs:
             # run compiled all of Tauri again (~5 min). These carry both between
             # runs in the Actions cache: restored and injected before the build,
             # extracted after it and saved when the key is new. The key moves
-            # with the lockfile, the Dockerfile and the week, the last because a
-            # new stable rustc recompiles everything anyway.
+            # with anything that recompiles every dependency: the lockfile, the
+            # GUI's Cargo.toml (its release profile), the Dockerfile, and the
+            # week, because a new stable rustc does too.
             - name: Cache key
               id: gui-key
               run: |
-                  echo "key=gui-linux-${{ matrix.arch }}-${{ hashFiles(format('{0}/Cargo.lock', inputs.gui_dir), format('{0}/linux/Dockerfile', inputs.gui_dir)) }}" >> "$GITHUB_OUTPUT"
+                  echo "key=gui-linux-${{ matrix.arch }}-${{ hashFiles(format('{0}/Cargo.lock', inputs.gui_dir), format('{0}/Cargo.toml', inputs.gui_dir), format('{0}/linux/Dockerfile', inputs.gui_dir)) }}" >> "$GITHUB_OUTPUT"
                   echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
 
             - uses: actions/cache@v6

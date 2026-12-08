@@ -100,13 +100,15 @@ The Linux GUI's Dockerfile has to compile in two BuildKit cache mounts,
 `--mount=type=cache,target=/target` and `target=/root/.cargo/registry`, which
 the job carries between runs in the Actions cache
 (`reproducible-containers/buildkit-cache-dance`), so a push recompiles what
-changed rather than all of Tauri. A new entry is saved when `Cargo.lock`, the
-Dockerfile or the ISO week changes.
+changed rather than all of Tauri. A new entry is saved when the GUI's
+`Cargo.lock`, its `Cargo.toml`, the Dockerfile or the ISO week changes.
 
-Two inputs are for an engine that is slow to compile; only loqng sets them.
-Every one of its targets compiled `crates/loqng-eng` (19.5 MB of translated
-Rust, ~95 s alone, since split so that it takes ~7 s) and `crates/loqng-gen`
-(6.5 MB, since dropped from its builds), so its one CLI job took ~22 min:
+Two inputs are for builds that are slow to compile. loqng sets both: every one
+of its targets compiled `crates/loqng-eng` (19.5 MB of translated Rust, ~95 s
+alone, since split so that it takes ~7 s) and `crates/loqng-gen` (6.5 MB,
+since dropped from its builds), so its one CLI job took ~22 min. VTNS and Ceps
+set `sccache` for their GUIs' ~225 dependency crates, which the macOS job
+compiles twice, once per slice of the universal app:
 
 | Input | Effect |
 |---|---|
