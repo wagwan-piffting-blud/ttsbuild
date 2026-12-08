@@ -266,6 +266,7 @@ jobs:
                       "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v$env:TAURI_CLI_VERSION/cargo-tauri-x86_64-pc-windows-msvc.zip"
                   Expand-Archive $zip -DestinationPath $out -Force
                   $bin = Join-Path ($env:CARGO_HOME ?? (Join-Path $HOME .cargo)) bin
+                  New-Item -ItemType Directory -Force $bin | Out-Null
                   Copy-Item (Join-Path $out cargo-tauri.exe) $bin -Force
                   cargo tauri --version
 
@@ -397,12 +398,17 @@ jobs:
                   p8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
                   script: ${{ inputs.gui_dir }}/build_macos.sh
 
+            # The image's rustup comes from Homebrew, so ~/.cargo/bin does not
+            # exist until something is installed there; cargo looks for
+            # subcommands in it all the same.
             - name: tauri-cli
               run: |
                   a=$(uname -m | sed 's/^arm64$/aarch64/')
+                  bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+                  mkdir -p "$bin"
                   curl -fsSL -o "$RUNNER_TEMP/cargo-tauri.zip" \
                       "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v$TAURI_CLI_VERSION/cargo-tauri-$a-apple-darwin.zip"
-                  unzip -o -q "$RUNNER_TEMP/cargo-tauri.zip" cargo-tauri -d "${CARGO_HOME:-$HOME/.cargo}/bin"
+                  unzip -o -q "$RUNNER_TEMP/cargo-tauri.zip" cargo-tauri -d "$bin"
                   cargo tauri --version
 
             - name: sccache
