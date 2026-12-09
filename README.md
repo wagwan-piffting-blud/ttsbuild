@@ -41,6 +41,8 @@ ones link against the MSVC CRT and Windows SDK libraries that
 | `build_targets.common.ps1` | Builds the Linux and Windows targets, has the Mac build its one, collects all eight in `dist/`, and with `-Check` holds every binary's output to `windows-amd64`'s, byte for byte |
 | `build_macos.common.sh` | Runs on the Mac: builds both slices, lipos them, signs, checks, notarizes |
 | `build_mac_all.ps1` | Builds every engine's Mac binary in one ssh session, so the keychain is unlocked once |
+| `bump_engines.ps1` | Points every engine's `ttsbuild` submodule at this repo's `origin/main` (or `-To` a commit) and commits it there |
+| `engines.ps1` | The engines both of those act on, and where each lives here and on the Mac |
 | `.github/workflows/engine.yml` | The reusable CI workflow each engine's `build.yml` calls |
 | `.github/actions/macos-signing` | The CI step that puts the Developer ID identity and notary key where a `build_macos.sh` (CLI or GUI) looks |
 
@@ -135,9 +137,21 @@ working with the pinned scripts until every engine's submodule is bumped.
 
 ## Changing the shared steps
 
-Edit and push here, then in each engine:
+Edit and push here, then bump every engine:
 
 ```sh
-git submodule update --remote ttsbuild     # loqng/ttsbuild in ENDEC_Dave, ss-rs-ng/ttsbuild in scansoft_realspeak_re
-git commit -am "Bump ttsbuild"
+pwsh -File bump_engines.ps1 -DryRun     # where each engine is, and what would change
+pwsh -File bump_engines.ps1             # commit the bump in each engine's repo
+pwsh -File bump_engines.ps1 -Push       # and push it
 ```
+
+Each bump is committed as `[skip ci] Bump ttsbuild to <sha> (<subject>)`,
+the submodule's path alone, so it neither releases (every push to an
+engine's `main` does) nor sweeps in anything else staged there; `-Ci` drops
+the `[skip ci]`. `-Only loqng,ssrs` limits it to some engines, `-To <commit>`
+pins another commit. It stops if this checkout has changes or commits not
+yet pushed, which the engines could not fetch. An engine is skipped, with
+the reason, when its `ttsbuild/` has changes of its own, its repo is not on
+`main`, or, with `-Push`, it has unpushed commits other than bumps.
+
+A new engine goes in `engines.ps1`, which `build_mac_all.ps1` reads too.

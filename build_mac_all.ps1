@@ -39,15 +39,9 @@ trap {
     break
 }
 
-$Docs = "/home/wags/Documents"
-$MacDocs = "/Users/wags/mnt/wags-desktop-documents"
-$engines = @(
-    @{ n = "dect";   dir = "dect";             bin = "dectalk-macos-universal" },
-    @{ n = "loqng";  dir = "loq/loqng";        bin = "loqdave-macos-universal" },
-    @{ n = "vtpaul"; dir = "vtpaul/vtpaul-rs"; bin = "vtpaul-macos-universal" },
-    @{ n = "ceps";   dir = "ceps/ceps-rs";     bin = "cep6-macos-universal" },
-    @{ n = "ssrs";   dir = "ssrs_re/ss-rs-ng"; bin = "ss-rs-ng-macos-universal" }
-)
+. (Join-Path $PSScriptRoot "engines.ps1")
+# pwsh -File passes "-Only a,b" as one string, not a list.
+$Only = @($Only | ForEach-Object { $_ -split "," } | Where-Object { $_ })
 foreach ($o in $Only) {
     if (-not ($engines | Where-Object { $_.n -eq $o })) {
         throw "-Only $o is not an engine: $(($engines | ForEach-Object { $_.n }) -join ', ')"
