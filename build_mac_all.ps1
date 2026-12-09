@@ -45,7 +45,8 @@ $engines = @(
     @{ n = "dect";   dir = "dect";             bin = "dectalk-macos-universal" },
     @{ n = "loqng";  dir = "loq/loqng";        bin = "loqdave-macos-universal" },
     @{ n = "vtpaul"; dir = "vtpaul/vtpaul-rs"; bin = "vtpaul-macos-universal" },
-    @{ n = "ceps";   dir = "ceps/ceps-rs";     bin = "cep6-macos-universal" }
+    @{ n = "ceps";   dir = "ceps/ceps-rs";     bin = "cep6-macos-universal" },
+    @{ n = "ssrs";   dir = "ssrs_re/ss-rs-ng"; bin = "ss-rs-ng-macos-universal" }
 )
 foreach ($o in $Only) {
     if (-not ($engines | Where-Object { $_.n -eq $o })) {

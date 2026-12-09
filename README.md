@@ -1,6 +1,6 @@
 # ttsbuild
 
-The build, check and release steps shared by four TTS engine ports:
+The build, check and release steps shared by five TTS engine ports:
 
 | Engine | Repo | Binary |
 |---|---|---|
@@ -8,6 +8,7 @@ The build, check and release steps shared by four TTS engine ports:
 | Loquendo Dave | [ENDEC_Dave](https://github.com/wagwan-piffting-blud/ENDEC_Dave), in `loqng/` | `loqdave` |
 | VoiceText / NeoSpeech Paul | [vtns-rs](https://github.com/wagwan-piffting-blud/vtns-rs) | `vtpaul` |
 | Cepstral | [cep6-rs](https://github.com/wagwan-piffting-blud/cep6-rs) | `cep6` |
+| ScanSoft 2004 / RealSpeak 2006 Tom | [scansoft_realspeak_re](https://github.com/wagwan-piffting-blud/scansoft_realspeak_re), in `ss-rs-ng/` | `ss-rs-ng` |
 
 Each engine carries this repo as a submodule at `ttsbuild/`, next to its own
 `build_targets.ps1` and `build_macos.sh`. Those hold what is the engine's own
@@ -74,7 +75,7 @@ on a macOS runner. Every push to `main` is also signed, notarized and released
 as `vYYYY.MM.DD` (UTC), with `.1`, `.2` and so on for later pushes the same
 day, and a `SHA256SUMS`.
 
-An engine with a GUI (LoqDave, VTNS, Ceps; all Tauri 2) passes `gui_dir`, and
+An engine with a GUI (LoqDave, VTNS, Ceps, ss-rs-ng; all Tauri 2) passes `gui_dir`, and
 its installers join the same release. Tauri links each platform's own
 webview, so nothing there cross-builds; each target gets a runner of its own,
 driven by the GUI's own `gui/build_targets.ps1` and `gui/build_macos.sh`:
@@ -87,7 +88,8 @@ driven by the GUI's own `gui/build_targets.ps1` and `gui/build_macos.sh`:
 | `macos-universal` | `macos-15` | `*_universal.dmg`, signed and notarized on `main`, ad-hoc signed otherwise |
 
 Ceps builds only its voiceless flavor here: the full one bundles the voices,
-which are not in its repo.
+which are not in its repo. ss-rs-ng's voice files are in its repo, so its
+CLI and GUI ship with both Toms built in.
 
 `cargo-tauri` is Tauri's own prebuilt binary at `TAURI_CLI_VERSION`
 (`engine.yml`'s `env`), downloaded in seconds; `cargo install tauri-cli` took
@@ -136,6 +138,6 @@ working with the pinned scripts until every engine's submodule is bumped.
 Edit and push here, then in each engine:
 
 ```sh
-git submodule update --remote ttsbuild     # loqng/ttsbuild in ENDEC_Dave
+git submodule update --remote ttsbuild     # loqng/ttsbuild in ENDEC_Dave, ss-rs-ng/ttsbuild in scansoft_realspeak_re
 git commit -am "Bump ttsbuild"
 ```
