@@ -368,6 +368,29 @@ jobs:
               working-directory: ${{ inputs.gui_dir }}
               run: ./build_targets.ps1 -Only linux-${{ matrix.arch }} -Arm64Host "" -Dist "$env:RUNNER_TEMP/gui" ${{ inputs.gui_args }}
 
+            # The app's own packages (those with no `source` in its Cargo.lock)
+            # compile again next run anyway, a fresh checkout being newer than
+            # their output, and the bundles are artifacts already. Dropping
+            # them, the binaries and incremental data from /target before the
+            # post step extracts it leaves the cache the dependencies alone:
+            # ss-rs-ng's was 2.4 GB a arch, and the repo's Actions cache is
+            # 10 GB, so it was pushing the sccache entries out.
+            - name: Trim the cached target
+              if: steps.gui-cache.outputs.cache-hit != 'true'
+              working-directory: ${{ inputs.gui_dir }}
+              run: |
+                  own=$(awk '/^\[\[package\]\]/ { if (n && !s) print n; n = ""; s = 0 }
+                             /^name = / { gsub(/"/, "", $3); n = $3 }
+                             /^source = / { s = 1 }
+                             END { if (n && !s) print n }' Cargo.lock | tr '\n' ' ')
+                  echo "dropping: $own"
+                  mkdir -p "$RUNNER_TEMP/trim"
+                  # Not --no-cache: that hands the RUN a fresh, empty cache
+                  # mount. NONCE keeps the step itself from being cached.
+                  printf '%s\n' 'FROM busybox' 'ARG OWN' 'ARG NONCE' \
+                      'RUN --mount=type=cache,target=/target cd /target/release 2>/dev/null || exit 0; rm -rf bundle incremental; find . -maxdepth 1 -type f -delete; for p in $OWN; do c=$(echo "$p" | tr - _); rm -rf "build/$p" "build/$p"-* ".fingerprint/$p"-* "deps/lib$c"-* "deps/$c"-*; done; du -sh /target' \
+                      | docker build --progress plain --build-arg OWN="$own" --build-arg NONCE="$(date +%s%N)" -f - "$RUNNER_TEMP/trim"
+
             - uses: actions/upload-artifact@v7
               with:
                   name: gui-linux-${{ matrix.arch }}
