@@ -37,10 +37,33 @@ jobs:
                   gh api --paginate "repos/$GH_REPO/actions/caches?per_page=100&ref=refs/heads/main" \
                       -q ".actions_caches[] | select(.last_accessed_at < \"$start\") | \"\(.id) \(.size_in_bytes)\"" > "$stale"
                   n=$(wc -l < "$stale")
-                  # GITHUB_TOKEN gets 1000 API requests an hour per repo; a
-                  # backlog bigger than this goes over the next runs
-                  max=600
-                  head -n "$max" "$stale" | cut -d' ' -f1 \
-                      | xargs -r -P 8 -I{} gh api -X DELETE "repos/$GH_REPO/actions/caches/{}" --silent
-                  mb=$(head -n "$max" "$stale" | awk '{ s += $2 } END { printf "%d", s / 1048576 }')
-                  echo "dropped $(( n < max ? n : max )) of $n cache entries unused since $start, $mb MB" | tee -a "$GITHUB_STEP_SUMMARY"
+                  # One at a time: eight at once tripped GitHub's secondary
+                  # rate limit (HTTP 429) within seconds. A backlog bigger than
+                  # max goes over the next runs.
+                  max=250
+                  dropped=0
+                  bytes=0
+                  while read -r id size; do
+                      [ "$dropped" -lt "$max" ] || break
+                      tries=0
+                      while :; do
+                          if out=$(gh api -X DELETE "repos/$GH_REPO/actions/caches/$id" 2>&1); then
+                              dropped=$((dropped + 1))
+                              bytes=$((bytes + size))
+                              break
+                          fi
+                          case $out in
+                              *"HTTP 404"*) break ;;
+                              *"HTTP 429"*|*"HTTP 403"*)
+                                  tries=$((tries + 1))
+                                  if [ "$tries" -ge 3 ]; then
+                                      echo "still rate limited, stopping"
+                                      break 2
+                                  fi
+                                  sleep 60 ;;
+                              *) echo "cache $id: $out"; break ;;
+                          esac
+                      done
+                      sleep 0.5
+                  done < "$stale"
+                  echo "dropped $dropped of $n cache entries unused since $start, $((bytes / 1048576)) MB" | tee -a "$GITHUB_STEP_SUMMARY"

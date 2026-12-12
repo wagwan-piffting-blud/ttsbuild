@@ -164,7 +164,9 @@ not get). It deletes the repo's cache entries on `main` that the run neither
 restored nor saved: Docker target caches under old keys, sccache objects of
 crates that changed. GitHub would keep them until the repo's 10 GB cap and
 then evict least recently used first; ss-rs-ng's live set alone is ~8 GB. It
-drops at most 600 a run, as `GITHUB_TOKEN` gets 1000 API requests an hour.
+deletes one entry at a time, at most 250 a run, and waits out GitHub's
+secondary rate limit (HTTP 429), which eight at once tripped within seconds; a
+bigger backlog goes over the next runs.
 
 The workflow is called at `@main` while the scripts are pinned by each
 engine's submodule commit, so a change to how a script is invoked has to keep
