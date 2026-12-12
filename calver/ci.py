@@ -6,6 +6,9 @@
                         GITHUB_SHA, so runs racing each other cannot both take it.
     ci.py unreserve T   after a run that did not release: deletes tag T again,
                         unless a release has it.
+    ci.py reserve T     before releasing T: creates tag T at GITHUB_SHA again if
+                        a failed or cancelled attempt gave it back (a re-run of
+                        failed jobs does not re-run `version`).
     ci.py publish DIR T before uploading release T from DIR: stable file names
                         (no version in them), and latest.json /
                         latest-voiceless.json for the GUIs' updater from the
@@ -39,9 +42,9 @@ def api(method, path, body=None):
     )
     try:
         with urllib.request.urlopen(req) as r:
-            return r.status
+            return r.status, json.loads(r.read() or b"null")
     except urllib.error.HTTPError as e:
-        return e.code
+        return e.code, None
 
 
 def mapped(year, month, day, n):
@@ -72,7 +75,7 @@ def version():
         return
     for n in range(100):
         v = mapped(now.year, now.month, now.day, n)
-        status = api("POST", f"/repos/{repo}/git/refs", {"ref": "refs/tags/" + v["tag"], "sha": sha})
+        status, _ = api("POST", f"/repos/{repo}/git/refs", {"ref": "refs/tags/" + v["tag"], "sha": sha})
         if status == 201:
             tauri = {"version": v["semver"], "bundle": {"windows": {"wix": {"version": v["msi"]}}}}
             v["tauri"] = json.dumps(tauri, separators=(",", ":"))
@@ -85,11 +88,29 @@ def version():
 
 def unreserve(tag):
     repo = os.environ["GH_REPO"]
-    if api("GET", f"/repos/{repo}/releases/tags/{tag}") == 200:
+    if api("GET", f"/repos/{repo}/releases/tags/{tag}")[0] == 200:
         print(f"{tag} was released; kept")
         return
-    status = api("DELETE", f"/repos/{repo}/git/refs/tags/{tag}")
+    status, _ = api("DELETE", f"/repos/{repo}/git/refs/tags/{tag}")
     print(f"{tag}: deleted" if status == 204 else f"{tag}: HTTP {status}")
+
+
+def reserve(tag):
+    repo, sha = os.environ["GH_REPO"], os.environ["GITHUB_SHA"]
+    status, _ = api("POST", f"/repos/{repo}/git/refs", {"ref": "refs/tags/" + tag, "sha": sha})
+    if status == 201:
+        print(f"{tag}: reserved again at {sha[:7]}")
+        return
+    if status != 422:
+        sys.exit(f"creating tag {tag}: HTTP {status}")
+    status, ref = api("GET", f"/repos/{repo}/git/ref/tags/{tag}")
+    at = (ref or {}).get("object", {}).get("sha", "")
+    if at == sha:
+        print(f"{tag}: at {sha[:7]}")
+        return
+    # Every binary of this run has the version compiled in, so it cannot
+    # release under another tag.
+    sys.exit(f"{tag} was taken by another run (at {at[:7] or f'HTTP {status}'}) after this one gave it back; start a new run")
 
 
 # Updater manifest keys (Tauri's {os}-{arch}[-{installer}]) for each kind of
@@ -154,6 +175,8 @@ if __name__ == "__main__":
         version()
     elif cmd == "unreserve" and len(sys.argv) == 3:
         unreserve(sys.argv[2])
+    elif cmd == "reserve" and len(sys.argv) == 3:
+        reserve(sys.argv[2])
     elif cmd == "publish" and len(sys.argv) == 4:
         publish(sys.argv[2], sys.argv[3])
     else:

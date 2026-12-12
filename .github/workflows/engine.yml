@@ -670,6 +670,14 @@ jobs:
                       echo "signed ${f#dist/}"
                   done
 
+            # "Re-run failed jobs" does not re-run `version`, and the failed
+            # attempt's unreserve gave its tag back: take it again
+            - name: Tag
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+              run: python3 -I .ttsbuild/calver/ci.py reserve "$TAG"
+
             # The tag is the one `version` reserved at this commit
             - name: Publish
               env:
