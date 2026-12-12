@@ -79,7 +79,10 @@ the Mac. The Mac builds from the checkout itself, which it mounts over NFS at
 
 `engine.yml` builds all eight targets on every push and pull request with the
 same scripts as above: `build_targets.ps1 -NoMac` on Ubuntu, `build_macos.sh`
-on a macOS runner. Every push to `main` is also signed, notarized and released
+on a macOS runner. An engine with a GUI builds its macOS CLI in the GUI's macOS
+job, beside the GUI at a lower priority: the account runs five macOS jobs at
+once, and five engines with a job each for CLI and GUI queued for up to 8
+minutes. Every push to `main` is also signed, notarized and released
 as `vYYYY.MM.DD` (UTC), with `.1`, `.2` and so on for later pushes the same
 day, and a `SHA256SUMS`. The run's first job reserves that tag and every build
 compiles its version in, so each binary knows which release it is

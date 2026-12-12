@@ -231,9 +231,11 @@ jobs:
               working-directory: ${{ inputs.dir }}
               run: pwsh -NoProfile -File build_targets.ps1 -NoMac -NoBuild -Check
 
+    # An engine with a GUI builds its macOS CLI inside gui-macos instead
     macos:
         name: macOS universal
         needs: version
+        if: inputs.gui_dir == ''
         runs-on: macos-15
         env:
             TTSBUILD_VERSION: ${{ needs.version.outputs.calver }}
@@ -495,7 +497,7 @@ jobs:
                   if-no-files-found: error
 
     gui-macos:
-        name: GUI, macOS universal
+        name: macOS universal, CLI and GUI
         needs: version
         if: inputs.gui_dir != ''
         runs-on: macos-15
@@ -548,11 +550,41 @@ jobs:
                   echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
                   echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
 
+            # The CLI's build_macos.sh runs beside the GUI's at a lower
+            # priority, on the cores the GUI's links and notarization leave
+            # idle: the account runs only five macOS jobs at once, and a job
+            # of its own waited up to 8 minutes for one. Both scripts add the
+            # same rustup targets, so they are added here first.
+            - name: CLI, started in the background
+              working-directory: ${{ inputs.gui_checkout }}/${{ inputs.dir }}
+              run: |
+                  rustup target add aarch64-apple-darwin x86_64-apple-darwin
+                  set --
+                  [ "${{ inputs.mac_check }}" = true ] || set -- "$@" --no-check
+                  [ "$RELEASE" = 1 ] || set -- "$@" --no-sign
+                  log="$RUNNER_TEMP/cli-macos.log"
+                  # shellcheck disable=SC2016
+                  nohup sh -c 'nice -n 10 sh build_macos.sh "$@" > "$0" 2>&1; echo $? > "$0.status"' "$log" "$@" > /dev/null 2>&1 &
+
             - name: Build
               working-directory: ${{ inputs.gui_dir }}
               run: |
                   [ "$RELEASE" = 1 ] || export NO_SIGN=1
                   env ${{ inputs.gui_mac_env }} bash build_macos.sh
+
+            - name: CLI, waited for
+              working-directory: ${{ inputs.gui_checkout }}/${{ inputs.dir }}
+              run: |
+                  log="$RUNNER_TEMP/cli-macos.log"
+                  while [ ! -f "$log.status" ]; do sleep 5; done
+                  cat "$log"
+                  exit "$(cat "$log.status")"
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: macos
+                  path: ${{ inputs.gui_checkout }}/${{ inputs.dir }}/dist/*-macos-universal
+                  if-no-files-found: error
 
             - name: Drop the keychain and key
               if: always() && env.RELEASE == '1'
@@ -561,13 +593,16 @@ jobs:
                   rm -f "$HOME"/Desktop/AuthKey_*.p8
 
             # The updater's macOS archive: the app exactly as the .dmg ships
-            # it, signed, notarized and stapled; the release job signs it for
-            # the updater. COPYFILE_DISABLE keeps AppleDouble files out.
+            # it, signed and notarized; the release job signs it for the
+            # updater. A build_macos.sh that notarizes only the .dmg writes it
+            # itself, from the app it stapled; this makes it from the .dmg for
+            # one that does not. COPYFILE_DISABLE keeps AppleDouble files out.
             - name: Updater archive
               if: env.RELEASE == '1'
               working-directory: ${{ inputs.gui_dir }}
               run: |
                   for dmg in dist/*_universal.dmg; do
+                      [ ! -f "dist/$(basename "$dmg" .dmg).app.tar.gz" ] || continue
                       mnt=$(mktemp -d)
                       hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" > /dev/null
                       for app in "$mnt"/*.app; do break; done
