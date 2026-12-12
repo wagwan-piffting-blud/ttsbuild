@@ -1,0 +1,16 @@
+#!/bin/sh
+# Registers the package's voices with speech-dispatcher (sd_generic) for
+# every user. Shared by every ttsvoice engine: dpkg names the package, and
+# the package's own file list gives its executable (the one in /usr/bin) and
+# its copy of ttsvoice-speechd.py.
+set -e
+if [ "$1" = configure ] && command -v python3 >/dev/null 2>&1; then
+    files=$(dpkg-query -L "$DPKG_MAINTSCRIPT_PACKAGE")
+    gen=$(printf '%s\n' "$files" | grep '/ttsvoice-speechd\.py$' | head -n 1)
+    exe=$(printf '%s\n' "$files" | grep '^/usr/bin/[^/]*$' | head -n 1)
+    if [ -n "$gen" ] && [ -n "$exe" ]; then
+        python3 "$gen" install --system "$exe" ||
+            echo "speech-dispatcher voices not registered; to retry: sudo python3 $gen install --system $exe" >&2
+    fi
+fi
+exit 0

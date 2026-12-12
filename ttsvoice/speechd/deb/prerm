@@ -1,0 +1,13 @@
+#!/bin/sh
+# Takes the package's voices back out of speech-dispatcher; see postinst. An
+# upgrade keeps them, and the new version's postinst writes them again.
+set -e
+if [ "$1" = remove ] && command -v python3 >/dev/null 2>&1; then
+    files=$(dpkg-query -L "$DPKG_MAINTSCRIPT_PACKAGE")
+    gen=$(printf '%s\n' "$files" | grep '/ttsvoice-speechd\.py$' | head -n 1)
+    exe=$(printf '%s\n' "$files" | grep '^/usr/bin/[^/]*$' | head -n 1)
+    if [ -n "$gen" ] && [ -n "$exe" ]; then
+        python3 "$gen" uninstall --system "$exe" || true
+    fi
+fi
+exit 0

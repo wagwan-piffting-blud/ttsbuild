@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    ttsvoice's SAPI 5 voices in a Tauri MSI: the GUI's tauri.windows.conf.json
+    names this file in bundle.windows.wix.fragmentPaths, "TtsvoiceSapi" in
+    bundle.windows.wix.componentGroupRefs (which links this fragment in), and
+    ships ttsvoice/sapi/build.ps1's output as resources in [INSTALLDIR]sapi\.
+
+    Tauri's MSI is per machine. regsvr32 runs deferred, as LocalSystem, after
+    the files are in place and before they go. SystemFolder is the 32-bit
+    system folder on any Windows (SysWOW64 on 64-bit), System64Folder the
+    64-bit one. An x64 package registers both DLLs, an x86 package its one.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+    <Fragment>
+        <ComponentGroup Id="TtsvoiceSapi" />
+
+        <?if $(sys.BUILDARCH) = x64 ?>
+        <CustomAction Id="TtsvoiceSapiRegister64" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+            ExeCommand="&quot;[System64Folder]regsvr32.exe&quot; /s &quot;[INSTALLDIR]sapi\ttsvoice-sapi-x64.dll&quot;" />
+        <CustomAction Id="TtsvoiceSapiUnregister64" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+            ExeCommand="&quot;[System64Folder]regsvr32.exe&quot; /s /u &quot;[INSTALLDIR]sapi\ttsvoice-sapi-x64.dll&quot;" />
+        <?endif ?>
+        <CustomAction Id="TtsvoiceSapiRegister32" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+            ExeCommand="&quot;[SystemFolder]regsvr32.exe&quot; /s &quot;[INSTALLDIR]sapi\ttsvoice-sapi-x86.dll&quot;" />
+        <CustomAction Id="TtsvoiceSapiUnregister32" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+            ExeCommand="&quot;[SystemFolder]regsvr32.exe&quot; /s /u &quot;[INSTALLDIR]sapi\ttsvoice-sapi-x86.dll&quot;" />
+
+        <InstallExecuteSequence>
+            <?if $(sys.BUILDARCH) = x64 ?>
+            <Custom Action="TtsvoiceSapiUnregister64" Before="RemoveFiles">REMOVE~="ALL"</Custom>
+            <Custom Action="TtsvoiceSapiRegister64" After="InstallFiles">NOT (REMOVE~="ALL")</Custom>
+            <?endif ?>
+            <Custom Action="TtsvoiceSapiUnregister32" Before="RemoveFiles">REMOVE~="ALL"</Custom>
+            <Custom Action="TtsvoiceSapiRegister32" After="InstallFiles">NOT (REMOVE~="ALL")</Custom>
+        </InstallExecuteSequence>
+    </Fragment>
+</Wix>
