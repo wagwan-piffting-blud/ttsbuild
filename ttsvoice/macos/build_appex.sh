@@ -9,7 +9,7 @@
 #         --bundle-id com.example.app --product App \
 #         --voices-dir "~/Library/Application Support/engine" \
 #         --voices-dir "/Library/Application Support/engine" \
-#         [--sign IDENTITY] [--resign-app]
+#         [--move-resource PATH]... [--sign IDENTITY] [--resign-app]
 #
 # --helper      an executable that answers --ttsvoice: the engine's universal
 #               CLI, or the GUI's own binary (it answers too)
@@ -20,6 +20,12 @@
 #               "~/..." in the user's home. The extension is sandboxed, so these
 #               become read-only temporary-exception entitlements, and each is
 #               passed to the helper as --voices.
+# --move-resource PATH
+#               repeatable: the app's Contents/Resources/PATH moves into the
+#               extension's Contents/Resources/PATH, so files that both read
+#               (voice data) are in the app once. The extension reads its own
+#               bundle with no exception; the app's binary finds them at
+#               Contents/PlugIns/TTSVoice.appex/Contents/Resources/PATH.
 # --sign        a codesign identity; default "-", ad-hoc
 # --resign-app  sign the app again afterwards, keeping its entitlements and
 #               flags. Without it the caller must, as embedding breaks the app's seal.
@@ -37,6 +43,7 @@ usage() {
 
 app= helper= bundle_id= product= sign=- resign=
 dirs=()
+moves=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --app) app=${2:?}; shift 2 ;;
@@ -44,6 +51,7 @@ while [ $# -gt 0 ]; do
         --bundle-id) bundle_id=${2:?}; shift 2 ;;
         --product) product=${2:?}; shift 2 ;;
         --voices-dir) dirs+=("${2:?}"); shift 2 ;;
+        --move-resource) moves+=("${2:?}"); shift 2 ;;
         --sign) sign=${2:?}; shift 2 ;;
         --resign-app) resign=1; shift ;;
         *) usage ;;
@@ -72,6 +80,16 @@ lipo -create -output "$appex/Contents/MacOS/TTSVoice" "$work/TTSVoice-arm64" "$w
 helper_name=ttsvoice-helper
 cp "$helper" "$appex/Contents/MacOS/$helper_name"
 chmod 755 "$appex/Contents/MacOS/$helper_name"
+
+for r in "${moves[@]+"${moves[@]}"}"; do
+    from="$app/Contents/Resources/$r"
+    # a second run finds it in the extension the first one embedded
+    [ -e "$from" ] || from="$app/Contents/PlugIns/TTSVoice.appex/Contents/Resources/$r"
+    [ -e "$from" ] || { echo "build_appex.sh: --move-resource $r is not in $app/Contents/Resources" >&2; exit 1; }
+    mkdir -p "$(dirname "$appex/Contents/Resources/$r")"
+    mv "$from" "$appex/Contents/Resources/$r"
+    (cd "$app/Contents/Resources" && rmdir -p "$(dirname "$r")" 2> /dev/null) || true
+done
 
 # pb FILE COMMAND...: one PlistBuddy run per command, as it aborts on ~20 -c at once
 pb() {
