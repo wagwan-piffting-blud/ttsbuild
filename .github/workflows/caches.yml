@@ -1,0 +1,46 @@
+# Delete the engine repo's Actions cache entries on main that the calling run
+# neither restored nor saved: Docker target caches under keys the run moved
+# past, sccache objects of crates that changed, anything no job uses any more.
+# GitHub keeps them until the repo's 10 GB cap and then evicts least recently
+# used first; dropping them after each green run on main keeps that headroom
+# for what the next run needs.
+#
+# An engine's build.yml calls it after its build job:
+#     caches:
+#         needs: build
+#         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+#         permissions:
+#             actions: write
+#         uses: wagwan-piffting-blud/ttsbuild/.github/workflows/caches.yml@main
+
+name: caches
+
+on:
+    workflow_call:
+
+jobs:
+    drop:
+        name: Drop caches this run did not use
+        runs-on: ubuntu-24.04
+        permissions:
+            actions: write
+        steps:
+            - name: Drop caches this run did not use
+              # never fails a run that has built and released
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+              run: |
+                  start=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID" -q .run_started_at)
+                  stale="$RUNNER_TEMP/stale"
+                  gh api --paginate "repos/$GH_REPO/actions/caches?per_page=100&ref=refs/heads/main" \
+                      -q ".actions_caches[] | select(.last_accessed_at < \"$start\") | \"\(.id) \(.size_in_bytes)\"" > "$stale"
+                  n=$(wc -l < "$stale")
+                  # GITHUB_TOKEN gets 1000 API requests an hour per repo; a
+                  # backlog bigger than this goes over the next runs
+                  max=600
+                  head -n "$max" "$stale" | cut -d' ' -f1 \
+                      | xargs -r -P 8 -I{} gh api -X DELETE "repos/$GH_REPO/actions/caches/{}" --silent
+                  mb=$(head -n "$max" "$stale" | awk '{ s += $2 } END { printf "%d", s / 1048576 }')
+                  echo "dropped $(( n < max ? n : max )) of $n cache entries unused since $start, $mb MB" | tee -a "$GITHUB_STEP_SUMMARY"

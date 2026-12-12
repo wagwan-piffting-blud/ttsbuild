@@ -44,7 +44,10 @@ ones link against the MSVC CRT and Windows SDK libraries that
 | `bump_engines.ps1` | Points every engine's `ttsbuild` submodule at this repo's `origin/main` (or `-To` a commit) and commits it there |
 | `engines.ps1` | The engines both of those act on, and where each lives here and on the Mac |
 | `.github/workflows/engine.yml` | The reusable CI workflow each engine's `build.yml` calls |
+| `.github/workflows/caches.yml` | The reusable job each engine's `build.yml` runs after a green run on `main`: deletes the cache entries that run did not use |
+| `.github/workflows/gui-base.yml` | Builds and publishes `docker/gui-base` to ghcr.io for amd64 and arm64 |
 | `.github/actions/macos-signing` | The CI step that puts the Developer ID identity and notary key where a `build_macos.sh` (CLI or GUI) looks |
+| `docker/gui-base/` | The image every GUI's `linux/Dockerfile` builds in: Ubuntu 22.04, Tauri's build dependencies, Rust, `cargo-tauri`, sccache |
 | `ttsvoice/` | System voices for every engine: the `--ttsvoice` protocol, its checker, and the SAPI 5, macOS and speech-dispatcher front ends ([below](#system-voices-ttsvoice)) |
 
 ## Local builds (Debian)
@@ -98,10 +101,16 @@ CLI and GUI ship with both Toms built in.
 
 `cargo-tauri` is Tauri's own prebuilt binary at `TAURI_CLI_VERSION`
 (`engine.yml`'s `env`), downloaded in seconds; `cargo install tauri-cli` took
-~10 minutes of each GUI job whenever its cache missed. The Linux GUI builds in
-the GUI's own `linux/Dockerfile`, which needs to fetch the same binary itself
-(loqng's does, at `ARG TAURI_CLI_VERSION`); one that still runs
-`cargo install` works, just slowly.
+~10 minutes of each GUI job whenever its cache missed.
+
+Every GUI's `linux/Dockerfile` starts `FROM
+ghcr.io/wagwan-piffting-blud/ttsbuild-gui-base:22.04`, built from
+`docker/gui-base/Dockerfile` here: Ubuntu 22.04 with Tauri's build
+dependencies, Rust stable (and the toolchains engines pin), `cargo-tauri` and
+sccache, for amd64 and arm64. The `gui-base` workflow publishes it on every
+change to that folder, every Monday for a new stable Rust, and by hand
+(`gh workflow run gui-base -R wagwan-piffting-blud/ttsbuild`). Each Linux GUI
+job used to build all of that itself, about a minute of every job.
 
 The Linux GUI's Dockerfile has to compile in two BuildKit cache mounts,
 `--mount=type=cache,id=<engine>-gui-target,target=/target` and
@@ -111,7 +120,16 @@ recompiles what changed rather than all of Tauri. The `/target` mount's `id`
 is the engine's own: without one BuildKit keys it by its path, and every
 engine's GUI build on one host would share it. The job reads the id from the
 Dockerfile. A new entry is saved when the GUI's `Cargo.lock`, its
-`Cargo.toml`, the Dockerfile or the ISO week changes.
+`Cargo.toml`, the Dockerfile or the base image's digest changes (the ISO week,
+for a Dockerfile not built on `gui-base`).
+
+That cache holds dependencies only: a fresh checkout makes cargo compile the
+engine's own crates again. With `sccache`, the job also hands the Docker build
+the Actions cache's credentials as the BuildKit secrets `gha_token` and
+`gha_url` (the GUI's `build_targets.ps1` passes them when it finds
+`ACTIONS_RUNTIME_TOKEN` and `ACTIONS_RESULTS_URL`), and the Dockerfile runs
+rustc through sccache. If sccache cannot reach its cache it does not start,
+and the build compiles without it.
 
 Two inputs are for builds that are slow to compile. loqng sets both: every one
 of its targets compiled `crates/loqng-eng` (19.5 MB of translated Rust, ~95 s
@@ -123,7 +141,7 @@ compiles twice, once per slice of the universal app:
 | Input | Effect |
 |---|---|
 | `parallel` | each Linux and Windows target builds in a job of its own; a `check` job then runs `-NoBuild -Check` over all of their binaries |
-| `sccache` | rustc's output is cached by content in the Actions cache, so a push that leaves the engine alone does not compile it again (CLI jobs and the Windows and macOS GUI jobs) |
+| `sccache` | rustc's output is cached by content in the Actions cache, so a push that leaves the engine alone does not compile it again (every CLI and GUI job, the Linux GUI's Docker build included) |
 
 `gui_x86` adds the `windows-x86` GUI job; the GUI's `build_targets.ps1` has to
 know that target first.
@@ -139,6 +157,14 @@ Each engine repo needs three secrets:
 | `MACOS_CERT_P12` | the Developer ID Application identity exported as `.p12`, base64 |
 | `MACOS_CERT_PASSWORD` | that `.p12`'s password |
 | `APPLE_NOTARY_KEY_P8` | the App Store Connect API key that `NOTARY_KEY_ID` in its `build_macos.sh` names, base64 |
+
+After a green run on `main`, each engine's `build.yml` runs `caches.yml` from
+here as a job of its own (it needs `actions: write`, which the build job does
+not get). It deletes the repo's cache entries on `main` that the run neither
+restored nor saved: Docker target caches under old keys, sccache objects of
+crates that changed. GitHub would keep them until the repo's 10 GB cap and
+then evict least recently used first; ss-rs-ng's live set alone is ~8 GB. It
+drops at most 600 a run, as `GITHUB_TOKEN` gets 1000 API requests an hour.
 
 The workflow is called at `@main` while the scripts are pinned by each
 engine's submodule commit, so a change to how a script is invoked has to keep

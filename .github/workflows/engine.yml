@@ -72,10 +72,10 @@ env:
     RELEASE: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && '1' || '0' }}
     XWIN_VERSION: "0.10.0"
     PWSH_VERSION: "7.7.0"
+    # docker/gui-base/Dockerfile pins its own copy of this and the next.
     SCCACHE_VERSION: "v0.20.1"
     # Tauri's prebuilt cargo-tauri, downloaded in seconds; `cargo install`
-    # compiled it for ~10 minutes whenever the cache missed. A GUI's
-    # linux/Dockerfile pins its own copy of this.
+    # compiled it for ~10 minutes whenever the cache missed.
     TAURI_CLI_VERSION: "2.13.0"
 
 jobs:
@@ -348,12 +348,21 @@ jobs:
             # extracted after it and saved when the key is new. The key moves
             # with anything that recompiles every dependency: the lockfile, the
             # GUI's Cargo.toml (its release profile), the Dockerfile, and the
-            # week, because a new stable rustc does too.
+            # compiler: the digest of ttsbuild's gui-base image, which carries
+            # it, for a Dockerfile built on that; the week otherwise, a new
+            # stable rustc coming with any of them.
             - name: Cache key
               id: gui-key
               run: |
+                  df="${{ inputs.gui_dir }}/linux/Dockerfile"
                   echo "key=gui-linux-${{ matrix.arch }}-${{ hashFiles(format('{0}/Cargo.lock', inputs.gui_dir), format('{0}/Cargo.toml', inputs.gui_dir), format('{0}/linux/Dockerfile', inputs.gui_dir)) }}" >> "$GITHUB_OUTPUT"
-                  echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+                  base=$(sed -n 's/^FROM \([^ ]*\) AS base.*/\1/p' "$df" | head -n 1)
+                  compiler=
+                  case $base in
+                      */ttsbuild-gui-base:*)
+                          compiler=$(docker buildx imagetools inspect "$base" --format '{{json .Manifest}}' | jq -r .digest | cut -c8-19) || true ;;
+                  esac
+                  echo "compiler=${compiler:-$(date -u +%G-%V)}" >> "$GITHUB_OUTPUT"
                   # each engine's Dockerfile names its /target cache (BuildKit
                   # keys an unnamed one by its path, which engines would share)
                   id=$(grep -o 'type=cache,[^ ]*target=/target' "${{ inputs.gui_dir }}/linux/Dockerfile" | grep -o 'id=[^,]*' | head -n 1 | cut -d= -f2 || true)
@@ -363,7 +372,7 @@ jobs:
               id: gui-cache
               with:
                   path: ${{ runner.temp }}/gui-cache
-                  key: ${{ steps.gui-key.outputs.key }}-${{ steps.gui-key.outputs.week }}
+                  key: ${{ steps.gui-key.outputs.key }}-${{ steps.gui-key.outputs.compiler }}
                   restore-keys: |
                       ${{ steps.gui-key.outputs.key }}-
                       gui-linux-${{ matrix.arch }}-
@@ -381,6 +390,16 @@ jobs:
                       }
                   scratch-dir: ${{ runner.temp }}/cache-dance
                   skip-extraction: ${{ steps.gui-cache.outputs.cache-hit }}
+
+            # The cache above holds dependencies only; the engine's own crates
+            # compiled again every run (ss-rs-ng's ~5 min). This exports the
+            # Actions cache's credentials, which build_targets.ps1 hands the
+            # Docker build as secrets, so rustc in there runs through sccache.
+            - name: sccache
+              if: inputs.sccache
+              uses: mozilla-actions/sccache-action@v0.0.11
+              with:
+                  version: ${{ env.SCCACHE_VERSION }}
 
             - name: Build
               shell: pwsh

@@ -1,0 +1,63 @@
+# Build and publish docker/gui-base as ghcr.io/wagwan-piffting-blud/ttsbuild-gui-base:22.04,
+# one image for amd64 and arm64, each built natively on its own runner. Runs on
+# every change to it, weekly for a new stable Rust and Ubuntu's updates, and
+# by hand. Every engine's Linux GUI build starts FROM it, and engine.yml keys
+# its Docker target cache on the image's digest.
+
+name: gui-base
+
+on:
+    push:
+        branches: [main]
+        paths:
+            - docker/gui-base/**
+            - .github/workflows/gui-base.yml
+    schedule:
+        - cron: "17 3 * * 1"
+    workflow_dispatch:
+
+permissions:
+    contents: read
+    packages: write
+
+env:
+    IMAGE: ghcr.io/wagwan-piffting-blud/ttsbuild-gui-base
+
+jobs:
+    build:
+        name: ${{ matrix.arch }}
+        strategy:
+            matrix:
+                include:
+                    - arch: amd64
+                      runner: ubuntu-24.04
+                    - arch: arm64
+                      runner: ubuntu-24.04-arm
+        runs-on: ${{ matrix.runner }}
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: Log in to ghcr.io
+              env:
+                  TOKEN: ${{ github.token }}
+              run: printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+            - name: Build and push
+              run: |
+                  docker build --pull -t "$IMAGE:22.04-${{ matrix.arch }}" docker/gui-base
+                  docker push "$IMAGE:22.04-${{ matrix.arch }}"
+
+    manifest:
+        name: 22.04, both architectures
+        needs: build
+        runs-on: ubuntu-24.04
+        steps:
+            - name: Log in to ghcr.io
+              env:
+                  TOKEN: ${{ github.token }}
+              run: printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+            - name: Tag 22.04
+              run: |
+                  docker buildx imagetools create -t "$IMAGE:22.04" "$IMAGE:22.04-amd64" "$IMAGE:22.04-arm64"
+                  docker buildx imagetools inspect "$IMAGE:22.04" | tee -a "$GITHUB_STEP_SUMMARY"
