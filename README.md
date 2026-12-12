@@ -49,6 +49,7 @@ ones link against the MSVC CRT and Windows SDK libraries that
 | `.github/actions/macos-signing` | The CI step that puts the Developer ID identity and notary key where a `build_macos.sh` (CLI or GUI) looks |
 | `docker/gui-base/` | The image every GUI's `linux/Dockerfile` builds in: Ubuntu 22.04, Tauri's build dependencies, Rust, `cargo-tauri`, sccache |
 | `ttsvoice/` | System voices for every engine: the `--ttsvoice` protocol, its checker, and the SAPI 5, macOS and speech-dispatcher front ends ([below](#system-voices-ttsvoice)) |
+| `calver/` | Release versions and updates: how a release is numbered and how every binary knows its own (`SPEC.md`), the CLIs' `--version`/`--check-update`/`--update`, the GUIs' updater, and CI's tag reservation and update manifests |
 
 ## Local builds (Debian)
 
@@ -79,7 +80,11 @@ the Mac. The Mac builds from the checkout itself, which it mounts over NFS at
 same scripts as above: `build_targets.ps1 -NoMac` on Ubuntu, `build_macos.sh`
 on a macOS runner. Every push to `main` is also signed, notarized and released
 as `vYYYY.MM.DD` (UTC), with `.1`, `.2` and so on for later pushes the same
-day, and a `SHA256SUMS`.
+day, and a `SHA256SUMS`. The run's first job reserves that tag and every build
+compiles its version in, so each binary knows which release it is
+(`calver/SPEC.md`). Release files carry no version in their names
+(`LoqDave_x64-setup.exe`), so a `releases/latest/download/<name>` link never
+changes; the GUIs' updater reads the release's `latest.json`.
 
 An engine with a GUI (DECTalk, LoqDave, VTNS, Ceps, ss-rs-ng; all Tauri 2)
 passes `gui_dir`, and its installers join the same release. Tauri links each
@@ -150,13 +155,18 @@ A repo's `build_targets.ps1` may define `Get-AppPrebuilt`, which returns a
 binary built outside the script for a target, and that target is then not
 built. loqng returns its profile-guided `windows-amd64` from `pgo.sh`.
 
-Each engine repo needs three secrets:
+Each engine repo needs these secrets:
 
 | Secret | Value |
 |---|---|
 | `MACOS_CERT_P12` | the Developer ID Application identity exported as `.p12`, base64 |
 | `MACOS_CERT_PASSWORD` | that `.p12`'s password |
 | `APPLE_NOTARY_KEY_P8` | the App Store Connect API key that `NOTARY_KEY_ID` in its `build_macos.sh` names, base64 |
+| `TAURI_SIGNING_PRIVATE_KEY` | the GUIs' update signing key, one for all five (its public half is in each `tauri.conf.json`) |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | that key's password |
+
+Without the last two a release still publishes, but installed GUIs do not see
+it as an update.
 
 After a green run on `main`, each engine's `build.yml` runs `caches.yml` from
 here as a job of its own (it needs `actions: write`, which the build job does
@@ -214,6 +224,11 @@ older syntax it already had:
   CLI with `#[path]`, does that: PlaySound on Windows, `afplay` on macOS, the
   first of `pw-play`, `paplay` and `aplay` on Linux (so the static Linux
   binaries link no audio library). `$TTSVOICE_PLAYER` overrides the player.
+- `engine --version` prints the release; `--check-update` says whether a
+  newer one is out and `--update` puts it in place of the binary, checked
+  against the release's `SHA256SUMS` (`calver/update.rs`, through the system's
+  curl). The GUIs offer the same through an "Updates…" button, and look once
+  a day at launch unless told not to (`calver/SPEC.md`).
 
 ## System voices (ttsvoice)
 

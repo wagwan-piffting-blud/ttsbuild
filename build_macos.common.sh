@@ -114,7 +114,8 @@ app_env
 for t in $ARM $X86; do
     rustup target list --installed | grep -qx "$t" || rustup target add "$t"
 done
-cargo build --release $CARGO_SEL --target $ARM --target $X86
+# both slices are the one release asset, for --update (calver/SPEC.md)
+TTSBUILD_ASSET="$APP-macos-universal" cargo build --release $CARGO_SEL --target $ARM --target $X86
 
 mkdir -p "$ROOT/dist"
 rm -f "$ROOT/dist/$APP-macos-arm64" "$ROOT/dist/$APP-macos-x86_64" "$ROOT/dist/$APP-macos.zip"

@@ -15,6 +15,10 @@
 #     MACOS_CERT_PASSWORD   that .p12's password
 #     APPLE_NOTARY_KEY_P8   the App Store Connect API key that NOTARY_KEY_ID in
 #                           its build_macos.sh names, base64
+#     TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+#                           the GUIs' update signing key and its password
+#                           (calver/SPEC.md); without them a release is not
+#                           offered to installed GUIs
 
 name: engine
 
@@ -77,11 +81,43 @@ env:
     # Tauri's prebuilt cargo-tauri, downloaded in seconds; `cargo install`
     # compiled it for ~10 minutes whenever the cache missed.
     TAURI_CLI_VERSION: "2.13.0"
+    # Where a CLI looks for newer releases (calver/SPEC.md)
+    TTSBUILD_REPO: ${{ github.repository }}
 
 jobs:
+    # This run's version, which every build compiles in (calver/SPEC.md). A
+    # release run reserves the day's next free tag here, at its commit, so
+    # two runs at once cannot both take it; `unreserve` gives it back if the
+    # run does not release.
+    version:
+        name: Version
+        runs-on: ubuntu-24.04
+        permissions:
+            contents: write
+        outputs:
+            calver: ${{ steps.v.outputs.calver }}
+            tag: ${{ steps.v.outputs.tag }}
+            tauri: ${{ steps.v.outputs.tauri }}
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  repository: wagwan-piffting-blud/ttsbuild
+                  ref: main
+                  path: .ttsbuild
+                  sparse-checkout: calver
+
+            - id: v
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+              run: python3 -I .ttsbuild/calver/ci.py version
+
     cli:
         name: ${{ matrix.target && format('CLI {0}', matrix.target) || 'Linux and Windows targets' }}
+        needs: version
         runs-on: ubuntu-24.04
+        env:
+            TTSBUILD_VERSION: ${{ needs.version.outputs.calver }}
         strategy:
             fail-fast: false
             matrix:
@@ -197,7 +233,10 @@ jobs:
 
     macos:
         name: macOS universal
+        needs: version
         runs-on: macos-15
+        env:
+            TTSBUILD_VERSION: ${{ needs.version.outputs.calver }}
         steps:
             - uses: actions/checkout@v7
               with:
@@ -257,8 +296,12 @@ jobs:
 
     gui-windows:
         name: GUI, ${{ matrix.target }}
+        needs: version
         if: inputs.gui_dir != ''
         runs-on: windows-2025
+        env:
+            TTSBUILD_VERSION: ${{ needs.version.outputs.calver }}
+            TTSBUILD_TAURI_CONFIG: ${{ needs.version.outputs.tauri }}
         strategy:
             fail-fast: false
             matrix:
@@ -312,7 +355,11 @@ jobs:
 
     gui-linux:
         name: GUI, Linux ${{ matrix.arch }}
+        needs: version
         if: inputs.gui_dir != ''
+        env:
+            TTSBUILD_VERSION: ${{ needs.version.outputs.calver }}
+            TTSBUILD_TAURI_CONFIG: ${{ needs.version.outputs.tauri }}
         strategy:
             matrix:
                 include:
@@ -449,8 +496,12 @@ jobs:
 
     gui-macos:
         name: GUI, macOS universal
+        needs: version
         if: inputs.gui_dir != ''
         runs-on: macos-15
+        env:
+            TTSBUILD_VERSION: ${{ needs.version.outputs.calver }}
+            TTSBUILD_TAURI_CONFIG: ${{ needs.version.outputs.tauri }}
         steps:
             - uses: actions/checkout@v7
               with:
@@ -509,10 +560,27 @@ jobs:
                   security delete-keychain "$RUNNER_TEMP/build.keychain-db" || true
                   rm -f "$HOME"/Desktop/AuthKey_*.p8
 
+            # The updater's macOS archive: the app exactly as the .dmg ships
+            # it, signed, notarized and stapled; the release job signs it for
+            # the updater. COPYFILE_DISABLE keeps AppleDouble files out.
+            - name: Updater archive
+              if: env.RELEASE == '1'
+              working-directory: ${{ inputs.gui_dir }}
+              run: |
+                  for dmg in dist/*_universal.dmg; do
+                      mnt=$(mktemp -d)
+                      hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" > /dev/null
+                      for app in "$mnt"/*.app; do break; done
+                      COPYFILE_DISABLE=1 tar -czf "dist/$(basename "$dmg" .dmg).app.tar.gz" -C "$mnt" "$(basename "$app")"
+                      hdiutil detach "$mnt" > /dev/null
+                  done
+
             - uses: actions/upload-artifact@v7
               with:
                   name: gui-macos
-                  path: ${{ inputs.gui_dir }}/dist/*_universal.dmg
+                  path: |
+                      ${{ inputs.gui_dir }}/dist/*_universal.dmg
+                      ${{ inputs.gui_dir }}/dist/*_universal.app.tar.gz
                   if-no-files-found: error
 
             - name: sccache stats
@@ -521,39 +589,79 @@ jobs:
 
     release:
         name: CalVer release
-        needs: [cli, check, macos, gui-windows, gui-linux, gui-macos]
+        needs: [version, cli, check, macos, gui-windows, gui-linux, gui-macos]
         # Jobs an engine does not use are skipped; that must not skip this.
-        if: ${{ !cancelled() && !failure() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
+        if: ${{ !cancelled() && !failure() && needs.version.outputs.tag != '' }}
         runs-on: ubuntu-24.04
         permissions:
             contents: write
+        env:
+            TAG: ${{ needs.version.outputs.tag }}
         steps:
             - uses: actions/download-artifact@v8
               with:
                   path: dist
                   merge-multiple: true
 
-            # A tag that exists already, from an earlier push today or from a run
-            # racing this one, moves this release on to the next .N.
-            - name: Tag and publish
-              working-directory: dist
+            - uses: actions/checkout@v7
+              with:
+                  repository: wagwan-piffting-blud/ttsbuild
+                  ref: main
+                  path: .ttsbuild
+                  sparse-checkout: calver
+
+            # The GUIs' updater takes only what this key signed (calver/SPEC.md)
+            - name: Sign the GUIs' updates
+              if: inputs.gui_dir != ''
+              env:
+                  TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+                  TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+              run: |
+                  if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+                      echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set in this repo; installed GUIs will not see this release as an update"
+                      exit 0
+                  fi
+                  bin="$HOME/.cargo/bin"
+                  mkdir -p "$bin"
+                  curl -fsSL "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v$TAURI_CLI_VERSION/cargo-tauri-x86_64-unknown-linux-gnu.tgz" \
+                      | tar -xz -C "$bin" cargo-tauri
+                  for f in dist/*-setup.exe dist/*.msi dist/*.AppImage dist/*.app.tar.gz; do
+                      [ -f "$f" ] || continue
+                      cargo tauri signer sign "$f" > /dev/null
+                      echo "signed ${f#dist/}"
+                  done
+
+            # The tag is the one `version` reserved at this commit
+            - name: Publish
               env:
                   GH_TOKEN: ${{ github.token }}
                   GH_REPO: ${{ github.repository }}
               run: |
+                  python3 -I .ttsbuild/calver/ci.py publish dist "$TAG"
+                  cd dist
                   sha256sum -- * > SHA256SUMS
-                  base="v$(date -u +%Y.%m.%d)"
-                  exists() { gh api "repos/$GH_REPO/git/ref/tags/$1" > /dev/null 2>&1; }
-                  n=0
-                  tag=$base
-                  while :; do
-                      while exists "$tag"; do
-                          n=$((n + 1))
-                          tag="$base.$n"
-                      done
-                      if gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --generate-notes ./*; then
-                          break
-                      fi
-                      exists "$tag" || exit 1
-                  done
-                  echo "released $tag" >> "$GITHUB_STEP_SUMMARY"
+                  gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes ./*
+                  echo "released $TAG" >> "$GITHUB_STEP_SUMMARY"
+
+    # A run that reserved a tag and did not release with it gives it back,
+    # so the next one takes that number again.
+    unreserve:
+        name: Give the tag back
+        needs: [version, release]
+        if: ${{ always() && needs.version.outputs.tag != '' && needs.release.result != 'success' }}
+        runs-on: ubuntu-24.04
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  repository: wagwan-piffting-blud/ttsbuild
+                  ref: main
+                  path: .ttsbuild
+                  sparse-checkout: calver
+
+            - env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+                  TAG: ${{ needs.version.outputs.tag }}
+              run: python3 -I .ttsbuild/calver/ci.py unreserve "$TAG"

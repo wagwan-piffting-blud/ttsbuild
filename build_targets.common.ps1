@@ -436,12 +436,15 @@ foreach ($x in $targets) {
 
         # cargo reads .cargo/config.toml and rust-toolchain.toml from the
         # working directory, not the manifest's.
+        # The binary's own release asset name, for --update (calver/SPEC.md)
+        $env:TTSBUILD_ASSET = $x.out
         Push-Location $CrateDir
         try {
             & cargo build --release @Select --target $x.t
             if ($LASTEXITCODE -ne 0) { throw "$($x.n) failed" }
         } finally {
             Pop-Location
+            Remove-Item Env:TTSBUILD_ASSET -ErrorAction SilentlyContinue
         }
 
         $src = if ($x.os -eq "windows") { "$Bin.exe" } else { $Bin }
