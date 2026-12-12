@@ -61,6 +61,10 @@ on:
                 description: More VAR=value settings for the GUI's build_macos.sh
                 type: string
                 default: ""
+            gui_x86:
+                description: Also build the GUI for 32-bit Windows (its build_targets.ps1 must know windows-x86)
+                type: boolean
+                default: false
 
 env:
     # Pushes to main, and runs started by hand on main, are signed, notarized and
@@ -248,9 +252,13 @@ jobs:
               run: sccache --show-stats
 
     gui-windows:
-        name: GUI, Windows x64
+        name: GUI, ${{ matrix.target }}
         if: inputs.gui_dir != ''
         runs-on: windows-2025
+        strategy:
+            fail-fast: false
+            matrix:
+                target: ${{ fromJSON(inputs.gui_x86 && '["windows-amd64", "windows-x86"]' || '["windows-amd64"]') }}
         steps:
             - uses: actions/checkout@v7
               with:
@@ -286,11 +294,11 @@ jobs:
             - name: Build
               shell: pwsh
               working-directory: ${{ inputs.gui_dir }}
-              run: ./build_targets.ps1 -Only windows-amd64 -Dist "$env:RUNNER_TEMP/gui" ${{ inputs.gui_args }}
+              run: ./build_targets.ps1 -Only ${{ matrix.target }} -Dist "$env:RUNNER_TEMP/gui" ${{ inputs.gui_args }}
 
             - uses: actions/upload-artifact@v7
               with:
-                  name: gui-windows
+                  name: gui-${{ matrix.target }}
                   path: ${{ runner.temp }}/gui/
                   if-no-files-found: error
 
@@ -342,6 +350,10 @@ jobs:
               run: |
                   echo "key=gui-linux-${{ matrix.arch }}-${{ hashFiles(format('{0}/Cargo.lock', inputs.gui_dir), format('{0}/Cargo.toml', inputs.gui_dir), format('{0}/linux/Dockerfile', inputs.gui_dir)) }}" >> "$GITHUB_OUTPUT"
                   echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+                  # each engine's Dockerfile names its /target cache (BuildKit
+                  # keys an unnamed one by its path, which engines would share)
+                  id=$(grep -o 'type=cache,[^ ]*target=/target' "${{ inputs.gui_dir }}/linux/Dockerfile" | grep -o 'id=[^,]*' | head -n 1 | cut -d= -f2 || true)
+                  echo "target-id=${id:-/target}" >> "$GITHUB_OUTPUT"
 
             - uses: actions/cache@v6
               id: gui-cache
@@ -357,7 +369,10 @@ jobs:
               with:
                   cache-map: |
                       {
-                          "${{ runner.temp }}/gui-cache/target": "/target",
+                          "${{ runner.temp }}/gui-cache/target": {
+                              "target": "/target",
+                              "id": "${{ steps.gui-key.outputs.target-id }}"
+                          },
                           "${{ runner.temp }}/gui-cache/registry": "/root/.cargo/registry"
                       }
                   scratch-dir: ${{ runner.temp }}/cache-dance
@@ -378,6 +393,8 @@ jobs:
             - name: Trim the cached target
               if: steps.gui-cache.outputs.cache-hit != 'true'
               working-directory: ${{ inputs.gui_dir }}
+              env:
+                  TARGET_ID: ${{ steps.gui-key.outputs.target-id }}
               run: |
                   own=$(awk '/^\[\[package\]\]/ { if (n && !s) print n; n = ""; s = 0 }
                              /^name = / { gsub(/"/, "", $3); n = $3 }
@@ -387,9 +404,19 @@ jobs:
                   mkdir -p "$RUNNER_TEMP/trim"
                   # Not --no-cache: that hands the RUN a fresh, empty cache
                   # mount. NONCE keeps the step itself from being cached.
+                  # The single-quoted part expands in the container.
+                  # shellcheck disable=SC2016
                   printf '%s\n' 'FROM busybox' 'ARG OWN' 'ARG NONCE' \
-                      'RUN --mount=type=cache,target=/target cd /target/release 2>/dev/null || exit 0; rm -rf bundle incremental; find . -maxdepth 1 -type f -delete; for p in $OWN; do c=$(echo "$p" | tr - _); rm -rf "build/$p" "build/$p"-* ".fingerprint/$p"-* "deps/lib$c"-* "deps/$c"-*; done; du -sh /target' \
+                      "RUN --mount=type=cache,id=$TARGET_ID,target=/target "'cd /target/release 2>/dev/null || exit 0; rm -rf bundle incremental; find . -maxdepth 1 -type f -delete; for p in $OWN; do c=$(echo "$p" | tr - _); rm -rf "build/$p" "build/$p"-* ".fingerprint/$p"-* "deps/lib$c"-* "deps/$c"-*; done; du -sh /target' \
                       | docker build --progress plain --build-arg OWN="$own" --build-arg NONCE="$(date +%s%N)" -f - "$RUNNER_TEMP/trim"
+
+            # The .deb registers its voices with speech-dispatcher itself; the
+            # AppImage and the CLI need this, run by hand (install --user).
+            - name: speech-dispatcher installer
+              if: matrix.arch == 'amd64'
+              run: |
+                  f="${{ inputs.gui_dir }}/../ttsbuild/ttsvoice/speechd/ttsvoice-speechd.py"
+                  if [ -f "$f" ]; then cp "$f" "$RUNNER_TEMP/gui/"; fi
 
             - uses: actions/upload-artifact@v7
               with:

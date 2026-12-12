@@ -30,7 +30,7 @@ struct AURender {
         for v in voices {
             print("  \(v.identifier)  \"\(v.name)\"  \(v.primaryLanguages)  gender \(v.gender.rawValue)")
         }
-        let pick = a.count > 3 ? voices.first { $0.identifier.hasSuffix("." + a[3]) } : voices.first
+        let pick = a.count > 3 ? voices.first { $0.identifier == a[3] } : voices.first
         guard let voice = pick else {
             print("no such voice")
             exit(1)

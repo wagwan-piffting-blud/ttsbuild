@@ -45,6 +45,7 @@ ones link against the MSVC CRT and Windows SDK libraries that
 | `engines.ps1` | The engines both of those act on, and where each lives here and on the Mac |
 | `.github/workflows/engine.yml` | The reusable CI workflow each engine's `build.yml` calls |
 | `.github/actions/macos-signing` | The CI step that puts the Developer ID identity and notary key where a `build_macos.sh` (CLI or GUI) looks |
+| `ttsvoice/` | System voices for every engine: the `--ttsvoice` protocol, its checker, and the SAPI 5, macOS and speech-dispatcher front ends ([below](#system-voices-ttsvoice)) |
 
 ## Local builds (Debian)
 
@@ -77,15 +78,17 @@ on a macOS runner. Every push to `main` is also signed, notarized and released
 as `vYYYY.MM.DD` (UTC), with `.1`, `.2` and so on for later pushes the same
 day, and a `SHA256SUMS`.
 
-An engine with a GUI (LoqDave, VTNS, Ceps, ss-rs-ng; all Tauri 2) passes `gui_dir`, and
-its installers join the same release. Tauri links each platform's own
-webview, so nothing there cross-builds; each target gets a runner of its own,
-driven by the GUI's own `gui/build_targets.ps1` and `gui/build_macos.sh`:
+An engine with a GUI (DECTalk, LoqDave, VTNS, Ceps, ss-rs-ng; all Tauri 2)
+passes `gui_dir`, and its installers join the same release. Tauri links each
+platform's own webview, so nothing there cross-builds; each target gets a
+runner of its own, driven by the GUI's own `gui/build_targets.ps1` and
+`gui/build_macos.sh`:
 
 | GUI target | Runner | Files |
 |---|---|---|
-| `windows-amd64` | `windows-2025` | NSIS `*_x64-setup.exe`, WiX `*_x64_en-US.msi` |
-| `linux-amd64` | `ubuntu-24.04`, `gui/linux/Dockerfile` (Ubuntu 22.04, glibc 2.35) | `*_amd64.deb`, `*_amd64.AppImage` |
+| `windows-amd64` | `windows-2025` | NSIS `*_x64-setup.exe`, WiX `*_x64_en-US.msi`, standalone `*_x64-portable.exe` |
+| `windows-x86` (`gui_x86`) | `windows-2025` | NSIS `*_x86-setup.exe`, WiX `*_x86_en-US.msi`, standalone `*_x86-portable.exe` |
+| `linux-amd64` | `ubuntu-24.04`, `gui/linux/Dockerfile` (Ubuntu 22.04, glibc 2.35) | `*_amd64.deb`, `*_amd64.AppImage`, `ttsvoice-speechd.py` |
 | `linux-arm64` | `ubuntu-24.04-arm`, the same Dockerfile | `*_arm64.deb`, `*_aarch64.AppImage` |
 | `macos-universal` | `macos-15` | `*_universal.dmg`, signed and notarized on `main`, ad-hoc signed otherwise |
 
@@ -101,11 +104,14 @@ the GUI's own `linux/Dockerfile`, which needs to fetch the same binary itself
 `cargo install` works, just slowly.
 
 The Linux GUI's Dockerfile has to compile in two BuildKit cache mounts,
-`--mount=type=cache,target=/target` and `target=/root/.cargo/registry`, which
-the job carries between runs in the Actions cache
-(`reproducible-containers/buildkit-cache-dance`), so a push recompiles what
-changed rather than all of Tauri. A new entry is saved when the GUI's
-`Cargo.lock`, its `Cargo.toml`, the Dockerfile or the ISO week changes.
+`--mount=type=cache,id=<engine>-gui-target,target=/target` and
+`target=/root/.cargo/registry`, which the job carries between runs in the
+Actions cache (`reproducible-containers/buildkit-cache-dance`), so a push
+recompiles what changed rather than all of Tauri. The `/target` mount's `id`
+is the engine's own: without one BuildKit keys it by its path, and every
+engine's GUI build on one host would share it. The job reads the id from the
+Dockerfile. A new entry is saved when the GUI's `Cargo.lock`, its
+`Cargo.toml`, the Dockerfile or the ISO week changes.
 
 Two inputs are for builds that are slow to compile. loqng sets both: every one
 of its targets compiled `crates/loqng-eng` (19.5 MB of translated Rust, ~95 s
@@ -118,6 +124,9 @@ compiles twice, once per slice of the universal app:
 |---|---|
 | `parallel` | each Linux and Windows target builds in a job of its own; a `check` job then runs `-NoBuild -Check` over all of their binaries |
 | `sccache` | rustc's output is cached by content in the Actions cache, so a push that leaves the engine alone does not compile it again (CLI jobs and the Windows and macOS GUI jobs) |
+
+`gui_x86` adds the `windows-x86` GUI job; the GUI's `build_targets.ps1` has to
+know that target first.
 
 A repo's `build_targets.ps1` may define `Get-AppPrebuilt`, which returns a
 binary built outside the script for a target, and that target is then not
@@ -155,3 +164,21 @@ the reason, when its `ttsbuild/` has changes of its own, its repo is not on
 `main`, or, with `-Push`, it has unpushed commits other than bumps.
 
 A new engine goes in `engines.ps1`, which `build_mac_all.ps1` reads too.
+
+## System voices (ttsvoice)
+
+Every engine's CLI and GUI answer `--ttsvoice voices|speak|serve`
+([`ttsvoice/PROTOCOL.md`](ttsvoice/PROTOCOL.md)), and three front ends turn
+that into each OS's speech API without linking any engine code. The GUI
+installers ship and register them, so each engine's voices, built in or found
+on disk at install time, appear to every program that speaks through the
+system:
+
+| OS | Front end | Registered by |
+|---|---|---|
+| Windows | `ttsvoice/sapi/`: a SAPI 5 engine DLL, x64 and x86 | the NSIS and MSI installers (per machine: SAPI lists voices from HKLM only) |
+| macOS 13+ | `ttsvoice/macos/`: an AVSpeechSynthesisProviderAudioUnit extension in the app | the app; macOS loads it only from a notarized app, so release builds |
+| Linux | `ttsvoice/speechd/`: an `sd_generic` module for speech-dispatcher | the `.deb`; the AppImage and CLI by hand, `python3 ttsvoice-speechd.py install --user <exe>` |
+
+`python3 -I ttsvoice/conformance.py -- <engine command>` checks an engine
+against the protocol (`wine <exe>` and `qemu-<arch>-static <exe>` work too).

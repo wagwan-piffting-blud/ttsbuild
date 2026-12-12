@@ -13,8 +13,8 @@ public final class AudioUnitFactory: NSObject, AUAudioUnitFactory {
 }
 
 /// Every voice of the engine whose helper sits beside this extension's
-/// executable, as a system voice. Voice identifiers are the extension's
-/// bundle id, a dot and the engine's voice id.
+/// executable, as a system voice. Each voice's identifier is the engine's
+/// voice id; the system shows it as the extension's bundle id, a dot and that.
 final class SpeechAudioUnit: AVSpeechSynthesisProviderAudioUnit {
     /// The extension's bundle; test/au_render.swift points it at a built one.
     static var bundle = Bundle.main
@@ -49,7 +49,7 @@ final class SpeechAudioUnit: AVSpeechSynthesisProviderAudioUnit {
             let l = engine.voices()
             return l.voices.map { v in
                 let name = l.product.isEmpty || v.name.hasPrefix(l.product) ? v.name : "\(l.product) \(v.name)"
-                let pv = AVSpeechSynthesisProviderVoice(name: name, identifier: prefix + v.id,
+                let pv = AVSpeechSynthesisProviderVoice(name: name, identifier: v.id,
                                                         primaryLanguages: [v.lang], supportedLanguages: [v.lang])
                 pv.gender = v.gender == "male" ? .male : v.gender == "female" ? .female : .unspecified
                 pv.age = ["child": 8, "teen": 15, "senior": 70][v.age] ?? 0
@@ -71,8 +71,9 @@ final class SpeechAudioUnit: AVSpeechSynthesisProviderAudioUnit {
     override func synthesizeSpeechRequest(_ request: AVSpeechSynthesisProviderRequest) {
         logger.debug("ssml:\(request.ssmlRepresentation, privacy: .public)")
         let u = SSML.parse(request.ssmlRepresentation)
+        // the bare id comes back, but take the system's prefixed form as well
         var id = request.voice.identifier
-        if id.hasPrefix(prefix) {
+        while id.hasPrefix(prefix) {
             id.removeFirst(prefix.count)
         }
         engine.speak(voice: id, u)

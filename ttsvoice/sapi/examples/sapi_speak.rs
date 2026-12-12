@@ -301,6 +301,9 @@ fn main() {
                 if let Some(v) = string(&t, Some("TtsvoiceVoice")) {
                     println!("    TtsvoiceVoice={v}");
                 }
+                if let Some(h) = string(&t, Some("TtsvoiceHelper")) {
+                    println!("    TtsvoiceHelper={h}");
+                }
             }
         }
         Some(mode @ ("speak" | "direct")) if args.len() >= 3 => {
