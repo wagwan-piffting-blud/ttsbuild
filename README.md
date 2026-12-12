@@ -165,6 +165,28 @@ the reason, when its `ttsbuild/` has changes of its own, its repo is not on
 
 A new engine goes in `engines.ps1`, which `build_mac_all.ps1` reads too.
 
+## One command line for every engine
+
+Every engine's CLI takes the same basic form, next to its own options and any
+older syntax it already had:
+
+```sh
+<engine> [--voice NAME] [--rate R] [--pitch P] [--volume V] "text"            # plays it
+<engine> [--voice NAME] [--rate R] [--pitch P] [--volume V] "text" out.wav    # writes it
+```
+
+- `--rate` and `--pitch` go from -10 to 10 (0 the voice's own; rate 10 is
+  three times as fast) and `--volume` from 0 to 100: the scales of the
+  `--ttsvoice` protocol, so the CLI and the system voices sound the same.
+  An engine without pitch control (ss-rs-ng) accepts `--pitch` and ignores
+  it; one with a narrower speed range stops at its own limits.
+- `-o FILE` (`-` for standard output) and `-f FILE` (`-` for standard input)
+  work everywhere; a last word ending in `.wav` is the output file.
+- With no output file the speech plays. `ttsvoice/cli.rs`, compiled into each
+  CLI with `#[path]`, does that: PlaySound on Windows, `afplay` on macOS, the
+  first of `pw-play`, `paplay` and `aplay` on Linux (so the static Linux
+  binaries link no audio library). `$TTSVOICE_PLAYER` overrides the player.
+
 ## System voices (ttsvoice)
 
 Every engine's CLI and GUI answer `--ttsvoice voices|speak|serve`

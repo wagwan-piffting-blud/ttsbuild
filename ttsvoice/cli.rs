@@ -124,8 +124,9 @@ fn run(cmd: &str, args: &[String], path: &Path) -> Option<Result<(), String>> {
 
 #[cfg(windows)]
 mod imp {
+    // `unsafe extern`: the engines build as edition 2021 and 2024 both
     #[link(name = "winmm")]
-    extern "system" {
+    unsafe extern "system" {
         fn PlaySoundW(sound: *const u16, hmod: *mut core::ffi::c_void, flags: u32) -> i32;
     }
 
