@@ -556,8 +556,12 @@ jobs:
             # of its own waited up to 8 minutes for one. Both scripts add the
             # same rustup targets, so they are added here first.
             - name: CLI, started in the background
+              id: cli
               working-directory: ${{ inputs.gui_checkout }}/${{ inputs.dir }}
               run: |
+                  # upload-artifact refuses a path with a "." in it, which
+                  # gui_checkout and dir both default to
+                  echo "dist=$(pwd -P)/dist" >> "$GITHUB_OUTPUT"
                   rustup target add aarch64-apple-darwin x86_64-apple-darwin
                   set --
                   [ "${{ inputs.mac_check }}" = true ] || set -- "$@" --no-check
@@ -583,7 +587,7 @@ jobs:
             - uses: actions/upload-artifact@v7
               with:
                   name: macos
-                  path: ${{ inputs.gui_checkout }}/${{ inputs.dir }}/dist/*-macos-universal
+                  path: ${{ steps.cli.outputs.dist }}/*-macos-universal
                   if-no-files-found: error
 
             - name: Drop the keychain and key
