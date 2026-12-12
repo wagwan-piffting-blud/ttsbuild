@@ -76,7 +76,16 @@ foreach ($a in $Arch) {
         if ($LASTEXITCODE -ne 0) { throw "ttsvoice-sapi for $($x.t) failed" }
     } finally {
         Pop-Location
-        foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) }
+        # Not [Environment]::SetEnvironmentVariable($n, $null): PowerShell
+        # passes $null as "", which Windows keeps, and cargo then links with
+        # an empty linker ("couldn't extract file stem from specified linker").
+        foreach ($n in $saved.Keys) {
+            if ($null -eq $saved[$n]) {
+                Remove-Item "env:$n" -ErrorAction SilentlyContinue
+            } else {
+                Set-Item "env:$n" $saved[$n]
+            }
+        }
     }
     $dll = Join-Path $TargetDir "$($x.t)/release/ttsvoice_sapi.dll"
     $b = [System.IO.File]::ReadAllBytes($dll)
