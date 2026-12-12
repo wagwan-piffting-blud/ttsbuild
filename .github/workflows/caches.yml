@@ -25,45 +25,23 @@ jobs:
         permissions:
             actions: write
         steps:
+            - uses: actions/checkout@v7
+              with:
+                  repository: wagwan-piffting-blud/ttsbuild
+                  ref: main
+                  path: .ttsbuild
+                  sparse-checkout: .github/scripts
             - name: Drop caches this run did not use
               # never fails a run that has built and released
               continue-on-error: true
               env:
                   GH_TOKEN: ${{ github.token }}
-                  GH_REPO: ${{ github.repository }}
               run: |
-                  start=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID" -q .run_started_at)
-                  stale="$RUNNER_TEMP/stale"
-                  gh api --paginate "repos/$GH_REPO/actions/caches?per_page=100&ref=refs/heads/main" \
-                      -q ".actions_caches[] | select(.last_accessed_at < \"$start\") | \"\(.id) \(.size_in_bytes)\"" > "$stale"
-                  n=$(wc -l < "$stale")
-                  # One at a time: eight at once tripped GitHub's secondary
-                  # rate limit (HTTP 429) within seconds. A backlog bigger than
-                  # max goes over the next runs.
-                  max=250
-                  dropped=0
-                  bytes=0
-                  while read -r id size; do
-                      [ "$dropped" -lt "$max" ] || break
-                      tries=0
-                      while :; do
-                          if out=$(gh api -X DELETE "repos/$GH_REPO/actions/caches/$id" 2>&1); then
-                              dropped=$((dropped + 1))
-                              bytes=$((bytes + size))
-                              break
-                          fi
-                          case $out in
-                              *"HTTP 404"*) break ;;
-                              *"HTTP 429"*|*"HTTP 403"*)
-                                  tries=$((tries + 1))
-                                  if [ "$tries" -ge 3 ]; then
-                                      echo "still rate limited, stopping"
-                                      break 2
-                                  fi
-                                  sleep 60 ;;
-                              *) echo "cache $id: $out"; break ;;
-                          esac
-                      done
-                      sleep 0.5
-                  done < "$stale"
-                  echo "dropped $dropped of $n cache entries unused since $start, $((bytes / 1048576)) MB" | tee -a "$GITHUB_STEP_SUMMARY"
+                  # created_at, not run_started_at: a re-run's start is later
+                  # than the caches its first attempt's jobs used
+                  since=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" -q .created_at)
+                  # 4 lanes ran 161 deletes in 36 s without a 429. A DELETE
+                  # costs 5 of the 900 points GitHub allows a minute, so at
+                  # most 170 a run; a bigger backlog goes over the next runs,
+                  # oldest first
+                  bash .ttsbuild/.github/scripts/drop_caches.sh "$GITHUB_REPOSITORY" "$since" 4 170 0.5

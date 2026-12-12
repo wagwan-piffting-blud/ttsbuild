@@ -65,6 +65,11 @@ pub async fn update_check(app: AppHandle) -> Result<String, String> {
     let update = match found {
         Ok(Some(u)) => u,
         Ok(None) => return Ok(format!("{name} {current} is the latest release.")),
+        // the endpoint answered without a manifest: no release carries one for this build
+        Err(tauri_plugin_updater::Error::ReleaseNotFound) => {
+            let page = calver::REPO.map(|r| format!(" Releases: https://github.com/{r}/releases")).unwrap_or_default();
+            return Ok(format!("No release publishes updates for this build of {name} {current}.{page}"));
+        }
         Err(e) => return Err(format!("Could not check for updates: {e}")),
     };
     let latest = CalVer::from_semver(&update.version).map_or_else(|| update.version.clone(), |v| v.to_string());

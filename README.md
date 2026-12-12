@@ -45,6 +45,7 @@ ones link against the MSVC CRT and Windows SDK libraries that
 | `engines.ps1` | The engines both of those act on, and where each lives here and on the Mac |
 | `.github/workflows/engine.yml` | The reusable CI workflow each engine's `build.yml` calls |
 | `.github/workflows/caches.yml` | The reusable job each engine's `build.yml` runs after a green run on `main`: deletes the cache entries that run did not use |
+| `.github/scripts/drop_caches.sh` | What `caches.yml` runs; also works from a shell with `gh` logged in |
 | `.github/workflows/gui-base.yml` | Builds and publishes `docker/gui-base` to ghcr.io for amd64 and arm64 |
 | `.github/actions/macos-signing` | The CI step that puts the Developer ID identity and notary key where a `build_macos.sh` (CLI or GUI) looks |
 | `docker/gui-base/` | The image every GUI's `linux/Dockerfile` builds in: Ubuntu 22.04, Tauri's build dependencies, Rust, `cargo-tauri`, sccache |
@@ -173,10 +174,13 @@ here as a job of its own (it needs `actions: write`, which the build job does
 not get). It deletes the repo's cache entries on `main` that the run neither
 restored nor saved: Docker target caches under old keys, sccache objects of
 crates that changed. GitHub would keep them until the repo's 10 GB cap and
-then evict least recently used first; ss-rs-ng's live set alone is ~8 GB. It
-deletes one entry at a time, at most 250 a run, and waits out GitHub's
-secondary rate limit (HTTP 429), which eight at once tripped within seconds; a
-bigger backlog goes over the next runs.
+then evict least recently used first; ss-rs-ng's live set alone is ~8 GB. The
+work is `.github/scripts/drop_caches.sh`, which runs the same from a shell:
+entries last used before the run was created (not its latest attempt's start,
+or a re-run drops what its first attempt used), oldest first, four at a time,
+at most 170 a run to stay under GitHub's 900 points a minute (a DELETE costs
+5). It waits out a rate limit (HTTP 429) and goes on; a bigger backlog goes
+over the next runs.
 
 The workflow is called at `@main` while the scripts are pinned by each
 engine's submodule commit, so a change to how a script is invoked has to keep
